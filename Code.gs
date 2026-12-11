@@ -117,3 +117,14 @@ function geminiRaw(model, bodyJson) {
   });
   return res.getContentText();
 }
+
+function geminiInteractions(bodyJson, rev) {
+  const cfg = getGeminiConfig_();
+  const headers = { 'x-goog-api-key': cfg.key };
+  if (rev) headers['Api-Revision'] = rev;
+  const res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    headers: headers, payload: bodyJson
+  });
+  return res.getContentText();
+}
