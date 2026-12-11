@@ -3,7 +3,7 @@
  * Created by Hizul Wahyudin
  *
  * Fungsi:
- *  - doGet()            : menyajikan Index.html sebagai web app
+ *  - doGet()            : menyajikan index.html sebagai web app
  *  - setGeminiConfig()  : simpan API key & model Gemini di User Properties (aman, tidak tampil di browser)
  *  - aiSuggest()        : kirim frame/foto ke Gemini, terima saran nilai edit (JSON)
  *
@@ -12,7 +12,7 @@
  */
 
 function doGet() {
-  return HtmlService.createHtmlOutputFromFile('Index')
+  return HtmlService.createHtmlOutputFromFile('index')
     .setTitle('AI Studio Editor')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
