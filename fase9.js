@@ -112,17 +112,20 @@ const decodeImg = d => new Promise((res,rej) => {
   im.src = `data:${d.mime_type||'image/png'};base64,${d.data}`;
 });
 async function makeImg(s,i){
-  try{
-    const look = G.plan.gaya_visual ? G.plan.gaya_visual + '. ' : '';
-    const j = await retry(() => inter({model:LS('genImg','gemini-nano-banana-2.1'),
-      input:`${look}${s.visual || s.narasi}. Style: ${STYLES[G.style]}. No text, no letters, no watermark.`,
-      response_format:{type:'image', aspect_ratio:G.ratio}}));
-    const d = outs(j,'image').pop(); if(!d) throw new Error('Tidak ada gambar di respons');
-    return await decodeImg(d);
-  }catch(e){
-    if(G.cancel) throw e;
-    console.warn('Gambar scene '+(i+1)+' gagal:', e); toast('Gambar scene '+(i+1)+' gagal, pakai latar polos'); return fallbackCanvas();
+  const look = G.plan.gaya_visual ? G.plan.gaya_visual + '. ' : '';
+  const prompt = `${look}${s.visual || s.narasi}. Style: ${STYLES[G.style]}. No text, no letters, no watermark.`;
+  const models = [...new Set([LS('genImg','gemini-nano-banana-2.1'), 'gemini-3.1-flash-image'])];
+  let last;
+  for(const model of models){
+    try{
+      const j = await retry(() => inter({model, input:prompt, response_format:{type:'image', aspect_ratio:G.ratio}}));
+      const d = outs(j,'image').pop();
+      if(!d) throw new Error('Respons tanpa gambar: ' + JSON.stringify(j).slice(0,300));
+      return await decodeImg(d);
+    }catch(e){ if(G.cancel) throw e; last = e; console.warn(`Gambar scene ${i+1} gagal (${model}):`, e); }
   }
+  toast(`Gambar scene ${i+1} gagal: ${last.message}`.slice(0,150));
+  return fallbackCanvas();
 }
 
 /* ===== 3. Suara per tokoh ===== */
