@@ -111,12 +111,12 @@ const PRESETS = {Original:{},Vivid:{contrast:115,saturate:140},Hangat:{warmth:45
 const RATIOS = {free:null,'1:1':1,'4:5':0.8,'3:2':1.5,'16:9':16/9,'9:16':9/16};
 const FONTS = ['Arial','Georgia','Impact','Trebuchet MS','Verdana','Courier New','Times New Roman'];
 const TOOLS = {
-  photo:[['adjust','🎚️','Adjust'],['filter','🎨','Filter'],['crop','✂️','Crop'],['text','🔤','Teks'],['sticker','😀','Stiker'],['frame','🖼️','Bingkai'],['ai','✨','AI Tools']],
-  video:[['clips','🎞️','Klip'],['adjust','🎚️','Adjust'],['filter','🎨','Filter'],['crop','📐','Rasio'],['text','🔤','Teks'],['sticker','😀','Stiker'],['frame','🖼️','Bingkai'],['audio','🎵','Audio'],['ai','✨','AI Tools']]
+  photo:[['adjust','🎚️','Adjust'],['filter','🎨','Filter'],['crop','✂️','Crop'],['text','🔤','Teks'],['sticker','😀','Stiker'],['frame','🖼️','Bingkai'],['collage','🧩','Kolase'],['project','💾','Proyek'],['ai','✨','AI Tools']],
+  video:[['clips','🎞️','Klip'],['adjust','🎚️','Adjust'],['filter','🎨','Filter'],['crop','📐','Rasio'],['text','🔤','Teks'],['sticker','😀','Stiker'],['frame','🖼️','Bingkai'],['fx','⚡','Efek'],['sub','💬','Subtitle'],['audio','🎵','Audio'],['project','💾','Proyek'],['ai','✨','AI Tools']]
 };
 const TRANS = {none:'Tanpa (cut)',fade:'Crossfade',dip:'Fade hitam',flash:'Flash putih',slide:'Slide',zoom:'Zoom out',wipe:'Wipe'};
 const TEXT_ANIM = {none:'Tanpa',fade:'Fade',pop:'Pop',up:'Naik'};
-const newEdits = () => ({adj:{...DEF_ADJ},rot:0,flipH:false,flipV:false,crop:'free',bg:null,texts:[],selText:-1,frame:'none',frameW:4,frameC:'#ffffff'});
+const newEdits = () => ({adj:{...DEF_ADJ},rot:0,flipH:false,flipV:false,crop:'free',bg:null,texts:[],selText:-1,frame:'none',frameW:4,frameC:'#ffffff',fx:'none',fxAmt:50});
 const S = {mode:'photo',tool:'adjust',src:null,ed:{photo:newEdits(),video:newEdits()},compare:false,
   clips:[],selClip:-1,T:0,playing:false,music:null,origVol:100,scenes:[]};
 const E = () => S.ed[S.mode];
@@ -242,6 +242,7 @@ function drawVideoFrame(cv, cx, o = {}){
     }
   }
   cx.filter='none';
+  applyFx(cv,cx,W,H,t,e);
   drawVignette(cx,W,H,adj.vignette);drawFrame(cx,W,H,e);
   if(o.text!==false) e.texts.forEach(tx => {
     let a=1, s=1, dy=0;
@@ -282,7 +283,7 @@ function setMode(m){
 function setTool(t){ S.tool = t; renderTools(); renderPanel(); }
 function renderTools(){ $('#tools').innerHTML = TOOLS[S.mode].map(([id,ic,l])=>`<button class="${S.tool===id?'on':''}" onclick="setTool('${id}')"><span class="ic">${ic}</span>${l}</button>`).join(''); }
 function renderPanel(){
-  const p = {adjust:pAdjust,filter:pFilter,crop:pCrop,text:pText,ai:pAI,clips:pClips,audio:pAudio,sticker:pSticker,frame:pFrame}[S.tool];
+  const p = {adjust:pAdjust,filter:pFilter,crop:pCrop,text:pText,ai:pAI,clips:pClips,audio:pAudio,sticker:pSticker,frame:pFrame,collage:pCollage,fx:pFx,sub:pSub,project:pProject}[S.tool];
   $('#panel').innerHTML = p();
   if(S.tool==='filter') drawThumbs();
   $('#timeline').style.display = S.mode==='video' && S.clips.length ? 'block' : 'none';
@@ -620,6 +621,137 @@ function saveKey(){
     if(k && localStorage.getItem('gemKey')!==k) throw new Error('gagal');
     toast('Tersimpan di browser ini'); renderPanel();
   }catch(e){ toast('Browser menolak penyimpanan (mode privat / cookie diblokir?)'); }
+}
+/* ===== FASE 3b: Genre, Efek, Kolase, Proyek, Subtitle ===== */
+const GENRES = {
+  Sinematik:{tr:['dip','fade'],dur:0.9,adj:'Sinematik',fx:'zoomin',amt:30},
+  Romantis:{tr:['fade','dip'],dur:1.1,adj:'Hangat',fx:'zoomin',amt:20},
+  Olahraga:{tr:['slide','flash','zoom','wipe'],dur:0.3,adj:'Vivid',fx:'pulse',amt:35},
+  Vlog:{tr:['slide','wipe','fade'],dur:0.5,adj:'Vivid',fx:'none',amt:40},
+  Dramatis:{tr:['dip','flash'],dur:0.7,adj:'Drama',fx:'shake',amt:25},
+  Retro:{tr:['wipe','fade'],dur:0.6,adj:'Vintage',fx:'glitch',amt:30}
+};
+const FX = {none:'Tanpa',glitch:'Glitch',shake:'Getar',pulse:'Zoom denyut',zoomin:'Zoom perlahan',blur:'Blur denyut'};
+function applyGenre(n){
+  const g = GENRES[n]; if(!S.clips.length) return toast('Tambahkan klip dulu');
+  pushHistory(); S.clips.forEach((c,i) => { c.tr = {type:g.tr[i%g.tr.length], dur:g.dur}; });
+  Object.assign(E(), {adj:{...DEF_ADJ,...PRESETS[g.adj]}, fx:g.fx, fxAmt:g.amt});
+  renderPanel(); render(); toast('Genre ' + n + ' diterapkan');
+}
+function applyFx(cv,cx,W,H,t,e){
+  const f = e.fx, a = e.fxAmt/100; if(!f || f==='none') return;
+  const n = Math.floor(t*14), rnd = k => { const x = Math.sin(n*127.1+k*311.7)*43758.5453; return x-Math.floor(x); };
+  cx.save(); cx.globalAlpha=1; cx.filter='none'; cx.globalCompositeOperation='source-over';
+  if(f==='glitch'){
+    if(rnd(0)>0.4) for(let k=0;k<4;k++){ const y=Math.floor(rnd(k+1)*H), h=Math.floor(rnd(k+9)*H*0.08*a)+2, dx=(rnd(k+5)-.5)*W*0.14*a; cx.drawImage(cv,0,y,W,h,dx,y,W,h); }
+    cx.globalCompositeOperation='lighter'; cx.globalAlpha=0.3*a; cx.drawImage(cv,-W*0.015*a,0);
+  } else if(f==='shake'){
+    cx.drawImage(cv,-W*0.025+(rnd(1)-.5)*W*0.04*a,-H*0.025+(rnd(2)-.5)*H*0.04*a,W*1.05,H*1.05);
+  } else if(f==='pulse'){
+    const k = 1+0.1*a*Math.abs(Math.sin(t*Math.PI*1.6)); cx.drawImage(cv,W/2*(1-k),H/2*(1-k),W*k,H*k);
+  } else if(f==='zoomin'){
+    const k = 1+0.3*a*clamp(t/Math.max(total(),1),0,1); cx.drawImage(cv,W/2*(1-k),H/2*(1-k),W*k,H*k);
+  } else if(f==='blur'){
+    cx.filter = `blur(${(a*10*Math.abs(Math.sin(t*2))).toFixed(1)}px)`; cx.drawImage(cv,0,0);
+  }
+  cx.restore();
+}
+function pFx(){
+  const e = E();
+  return `<h3>Genre / Gaya Cepat</h3><p class="muted">Satu klik mengatur transisi antar klip, warna, dan efek sesuai suasana.</p>
+    <div class="grid">${Object.keys(GENRES).map(n=>`<button onclick="applyGenre('${n}')">${n}</button>`).join('')}</div>
+    <h3 style="margin-top:16px">Efek Video</h3>
+    <div class="row"><select class="inp" onchange="pushHistory();E().fx=this.value;render()">${Object.entries(FX).map(([k,v])=>`<option value="${k}" ${e.fx===k?'selected':''}>${v}</option>`).join('')}</select></div>
+    ${rng('Intensitas','fx_a',0,100,1,e.fxAmt,`E().fxAmt=+this.value;setLbl('fx_a',this.value);requestRender()`)}
+    <p class="muted">Efek berlaku untuk seluruh video dan ikut ter-export.</p>`;
+}
+/* --- Proyek (simpan pengaturan, bukan file media) --- */
+function pProject(){
+  return `<h3>Proyek</h3><div class="card"><b>Simpan pengaturan</b><p class="muted">Menyimpan semua edit (penyesuaian, teks, bingkai${S.mode==='video'?', efek, transisi, trim':''}) ke file JSON. Foto/video asli tidak ikut tersimpan.</p><button class="pri" onclick="saveProject()">Simpan .json</button></div>
+  <div class="card"><b>Muat pengaturan</b><p class="muted">Buka foto/video yang sama dulu (urutan klip sama), lalu muat file JSON-nya.</p><button onclick="$('#projFile').click()">Pilih .json</button><input type="file" id="projFile" accept=".json,application/json" hidden onchange="loadProject(this.files[0]);this.value=''"></div>`;
+}
+function saveProject(){
+  const clips = S.clips.map(c => { const {el,poster,url,...r} = c; return r; });
+  download(new Blob([JSON.stringify({v:1,mode:S.mode,ed:E(),clips,origVol:S.origVol})],{type:'application/json'}), 'proyek-' + S.mode + '.json');
+}
+async function loadProject(f){
+  if(!f) return;
+  try{
+    const d = JSON.parse(await f.text()); if(d.v!==1) throw new Error('versi');
+    pushHistory(); S.ed[d.mode] = {...newEdits(), ...d.ed};
+    if(d.mode==='video'){
+      S.clips.forEach((c,i) => { const o = d.clips[i]; if(o && o.type===c.type) Object.assign(c, {tr:o.tr}, isVid(c) ? {in:Math.min(o.in,c.srcDur-0.1),out:Math.min(o.out,c.srcDur),speed:o.speed,vol:o.vol,mute:o.mute} : {dur:o.dur,kb:o.kb}); });
+      S.origVol = d.origVol ?? 100;
+    }
+    setMode(d.mode); syncMedia(); toast('Proyek dimuat');
+  }catch(e){ toast('File proyek tidak valid'); }
+}
+/* --- Kolase --- */
+const COLLAGE = {'2 kolom':[[0,0,.5,1],[.5,0,.5,1]],'2 baris':[[0,0,1,.5],[0,.5,1,.5]],'2×2':[[0,0,.5,.5],[.5,0,.5,.5],[0,.5,.5,.5],[.5,.5,.5,.5]],'1 besar + 2':[[0,0,.6,1],[.6,0,.4,.5],[.6,.5,.4,.5]],'3 baris':[[0,0,1,1/3],[0,1/3,1,1/3],[0,2/3,1,1/3]]};
+let colLayout = '2×2', colGap = 8, colBg = '#ffffff';
+function pCollage(){
+  return `<h3>Kolase</h3><div class="grid">${Object.keys(COLLAGE).map(k=>`<button class="${colLayout===k?'pri':''}" onclick="colLayout='${k}';renderPanel()">${k}</button>`).join('')}</div>
+    <div style="margin-top:12px">${rng('Jarak','cl_gap',0,40,1,colGap,`colGap=+this.value;setLbl('cl_gap',this.value)`)}
+    <div class="row"><label>Warna latar</label><input type="color" value="${colBg}" oninput="colBg=this.value"></div></div>
+    <p class="muted">Layout ini butuh ${COLLAGE[colLayout].length} foto (pilih sekaligus). Hasilnya jadi foto baru yang bisa diedit.</p>
+    <button class="pri" style="width:100%" onclick="$('#colFiles').click()">Pilih foto &amp; buat kolase</button>
+    <input type="file" id="colFiles" accept="image/*" multiple hidden onchange="makeCollage([...this.files]);this.value=''">`;
+}
+async function makeCollage(files){
+  const cells = COLLAGE[colLayout]; if(files.length<cells.length) return toast(`Pilih ${cells.length} foto sekaligus`);
+  busy(true,'Membuat kolase...');
+  try{
+    const imgs = await Promise.all(files.slice(0,cells.length).map(f => loadImageCanvas(f,2000)));
+    const W = 2000, H = 2000, c = document.createElement('canvas'); c.width = W; c.height = H;
+    const x = c.getContext('2d'); x.fillStyle = colBg; x.fillRect(0,0,W,H); const g = colGap*2;
+    cells.forEach(([u,v,w,h],i) => {
+      const rx=u*W+g/2, ry=v*H+g/2, rw=w*W-g, rh=h*H-g, im=imgs[i], k=Math.max(rw/im.width,rh/im.height);
+      x.save(); x.beginPath(); x.rect(rx,ry,rw,rh); x.clip(); x.drawImage(im,rx+(rw-im.width*k)/2,ry+(rh-im.height*k)/2,im.width*k,im.height*k); x.restore();
+    });
+    pushHistory(); S.ed.photo = newEdits(); S.src = c; setMode('photo'); toast('Kolase dibuat');
+  }catch(e){ toast(e.message); }
+  busy(false);
+}
+/* --- Subtitle otomatis (Gemini, butuh API key di browser) --- */
+function pSub(){
+  const c = S.clips[S.selClip];
+  return `<h3>Subtitle Otomatis</h3><div class="card"><b>💬 Transkripsi Gemini</b><p class="muted">Mengubah suara klip video yang dipilih${c&&isVid(c)?` (Klip ${S.selClip+1})`:''} menjadi teks bertimer. Maksimal 5 menit pertama dari bagian klip. Butuh API key.</p>
+    <div class="row"><label>Bahasa</label><select id="subLang" class="inp"><option value="Indonesia">Indonesia</option><option value="English">English</option><option value="otomatis">Otomatis</option></select></div>
+    <button class="pri" onclick="autoSubtitle()">Buat Subtitle</button></div>
+    <p class="muted">Hasil masuk ke menu Teks dan bisa diedit. Waktu dari AI bisa meleset sedikit.</p>`;
+}
+function wavB64(buf,from,to){
+  const sr = 16000, ch = buf.getChannelData(0), s0 = Math.floor(from*buf.sampleRate), n = Math.max(1,Math.floor((to-from)*sr)), pcm = new Int16Array(n);
+  for(let i=0;i<n;i++) pcm[i] = clamp(ch[s0+Math.floor(i*buf.sampleRate/sr)]||0,-1,1)*32767;
+  const h = new DataView(new ArrayBuffer(44)), w = (o,s) => [...s].forEach((q,i) => h.setUint8(o+i,q.charCodeAt(0)));
+  w(0,'RIFF'); h.setUint32(4,36+n*2,true); w(8,'WAVEfmt '); h.setUint32(16,16,true); h.setUint16(20,1,true); h.setUint16(22,1,true);
+  h.setUint32(24,sr,true); h.setUint32(28,sr*2,true); h.setUint16(32,2,true); h.setUint16(34,16,true); w(36,'data'); h.setUint32(40,n*2,true);
+  const b = new Uint8Array(44+n*2); b.set(new Uint8Array(h.buffer)); b.set(new Uint8Array(pcm.buffer),44);
+  let bin = ''; for(let i=0;i<b.length;i+=0x8000) bin += String.fromCharCode.apply(null, b.subarray(i,i+0x8000));
+  return btoa(bin);
+}
+async function autoSubtitle(){
+  const i = S.selClip, c = S.clips[i]; if(!c || !isVid(c)) return toast('Pilih klip video dulu (menu Klip)');
+  let key = '', model = 'gemini-3.5-flash-lite';
+  try{ key = localStorage.getItem('gemKey')||''; model = localStorage.getItem('gemModel')||model; }catch(e){}
+  if(!key) return toast('Isi API key Gemini dulu (AI Tools → Pengaturan API Key)');
+  const lang = $('#subLang').value; pause(); busy(true,'Menyiapkan audio...');
+  try{
+    const ac = new AudioContext(), buf = await ac.decodeAudioData(await (await fetch(c.url)).arrayBuffer()); ac.close();
+    busy(true,'Gemini menulis subtitle...');
+    const prompt = `Transkripsikan ucapan pada audio ini ${lang==='otomatis'?'dalam bahasa aslinya':'dalam bahasa '+lang}. Balas HANYA JSON array: [{"start":detik,"end":detik,"text":"..."}]. Waktu dalam detik sejak awal audio, tiap segmen maksimal 7 detik dan 12 kata. Jika tidak ada ucapan balas [].`;
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},
+      body:JSON.stringify({contents:[{parts:[{text:prompt},{inline_data:{mime_type:'audio/wav',data:wavB64(buf,c.in,Math.min(c.out,c.in+300))}}]}],generationConfig:{responseMimeType:'application/json',temperature:0.1}})});
+    const j = await r.json(); if(j.error) throw new Error(j.error.message);
+    const segs = JSON.parse(String(j.candidates[0].content.parts[0].text).replace(/```json|```/g,'').trim());
+    const l = layout()[i]; pushHistory(); let n = 0;
+    segs.forEach(s => {
+      const t0 = l.start + (+s.start)/c.speed, t1 = Math.min(l.end, l.start + (+s.end)/c.speed); if(!s.text || !(t1>t0)) return;
+      E().texts.push({text:String(s.text),font:'Arial',color:'#ffffff',size:5,x:50,y:88,bold:true,shadow:true,t0:+t0.toFixed(1),t1:+t1.toFixed(1),anim:'fade'}); n++;
+    });
+    E().selText = E().texts.length-1; render(); toast(n ? `${n} subtitle ditambahkan (lihat menu Teks)` : 'Tidak ada ucapan terdeteksi');
+  }catch(e){ console.error(e); toast('Subtitle gagal: ' + (e.message||e)); }
+  busy(false);
 }
 /* ===== FASE 3: Stiker & Bingkai ===== */
 const STICKERS = ['😀','😍','😎','🔥','✨','❤️','⭐','🎉','👍','🌸','🌈','☀️','🎵','💯','📍','🏷️'];
