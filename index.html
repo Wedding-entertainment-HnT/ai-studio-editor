@@ -480,7 +480,7 @@ function pAI(){
   <div class="card"><b>🤖 Saran Edit AI (Gemini)</b><p class="muted">Tulis gaya yang diinginkan, AI mengatur nilai edit.</p>
     <textarea id="aiInstr" class="inp" rows="2" placeholder="mis. nuansa sinematik senja yang hangat"></textarea>
     <button class="pri" onclick="aiSuggest()">Minta Saran</button><p id="aiNote" class="muted"></p>
-    <details><summary>Pengaturan API Key</summary><input id="gk" class="inp" type="password" placeholder="Gemini API key"><input id="gm" class="inp" placeholder="Model (default gemini-3.5-flash-lite)"><button onclick="saveKey()">Simpan</button></details></div>`;
+    <details ${hasKey()?'':'open'}><summary>Pengaturan API Key ${hasKey()?'✓ tersimpan':'⚠ belum diisi'}</summary><input id="gk" class="inp" type="password" placeholder="Tempel API key Gemini"><input id="gm" class="inp" placeholder="Model (default gemini-3.5-flash-lite)"><button onclick="saveKey()">Simpan</button></details></div>`;
   return h;
 }
 function analyzeStats(){
@@ -511,9 +511,14 @@ async function removeBg(){
   if(S.mode!=='photo' || !needSrc()) return;
   busy(true,'Memuat model AI...');
   try{
-    const mod = await import('https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.4.5/+esm');
+    let mod = null;
+    for(const u of ['https://esm.sh/@imgly/background-removal@1.4.5','https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.4.5/+esm']){
+      try{ mod = await import(u); break; }catch(err){ console.warn('Gagal impor', u, err); }
+    }
+    const rb = mod && (mod.removeBackground || mod.default);
+    if(!rb) throw new Error('Library AI tidak bisa dimuat dari CDN (cek koneksi / ad-blocker)');
     const blob = await new Promise(r => S.src.toBlob(r,'image/png'));
-    const out = await mod.removeBackground(blob, {progress:(k,c,t)=>busy(true,`AI: ${k} ${t?Math.round(c/t*100):0}%`)});
+    const out = await rb(blob, {progress:(k,c,t)=>busy(true,`AI: ${k} ${t?Math.round(c/t*100):0}%`)});
     const bmp = await createImageBitmap(out);
     const c = document.createElement('canvas'); c.width=bmp.width; c.height=bmp.height; c.getContext('2d').drawImage(bmp,0,0);
     pushHistory(); S.src = c; render(); toast('Background berhasil dihapus');
@@ -605,10 +610,16 @@ async function aiSuggest(){
   }catch(e){ console.error(e); toast('AI gagal: ' + (e.message||e)); }
   busy(false);
 }
+function hasKey(){ if(hasGAS()) return true; try{ return !!localStorage.getItem('gemKey'); }catch(e){ return false; } }
 function saveKey(){
-  const k = $('#gk').value.trim(), m = $('#gm').value.trim();
+  const k = $('#gk').value.replace(/[\s"'`]/g,''), m = $('#gm').value.trim();
+  if(!k && !m) return toast('Tempel API key dulu, baru klik Simpan');
   if(hasGAS()){ google.script.run.withSuccessHandler(()=>toast('API key tersimpan di server')).withFailureHandler(e=>toast(e.message)).setGeminiConfig(k,m); return; }
-  try{ if(k) localStorage.setItem('gemKey',k); if(m) localStorage.setItem('gemModel',m); toast('Tersimpan di browser ini'); }catch(e){ toast('Browser menolak penyimpanan'); }
+  try{
+    if(k) localStorage.setItem('gemKey',k); if(m) localStorage.setItem('gemModel',m);
+    if(k && localStorage.getItem('gemKey')!==k) throw new Error('gagal');
+    toast('Tersimpan di browser ini'); renderPanel();
+  }catch(e){ toast('Browser menolak penyimpanan (mode privat / cookie diblokir?)'); }
 }
 /* ===== FASE 3: Stiker & Bingkai ===== */
 const STICKERS = ['😀','😍','😎','🔥','✨','❤️','⭐','🎉','👍','🌸','🌈','☀️','🎵','💯','📍','🏷️'];
