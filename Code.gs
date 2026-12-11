@@ -108,3 +108,12 @@ function geminiBody_(b64, prompt) {
     generationConfig: { responseMimeType: 'application/json', temperature: 0.4 }
   };
 }
+
+function geminiRaw(model, bodyJson) {
+  const cfg = getGeminiConfig_();
+  const res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent', {
+    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    headers: { 'x-goog-api-key': cfg.key }, payload: bodyJson
+  });
+  return res.getContentText();
+}
