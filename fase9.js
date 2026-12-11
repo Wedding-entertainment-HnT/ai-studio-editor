@@ -52,7 +52,15 @@ async function inter(body, rev){            // Interactions API (gambar, suara, 
 async function retry(fn){
   for(let a=0;;a++){
     try{ return await fn(); }
-    catch(e){ if(G.cancel) throw e; if(a<2 && (e.code===429 || e.code===503)){ await sleep(8000*(a+1)); continue; } throw e; }
+    catch(e){
+      if(G.cancel) throw e;
+      const sibuk = e.code===429 || e.code===503 || /high demand|overloaded|unavailable/i.test(e.message || '');
+      if(a<4 && sibuk){
+        for(let s=6*(a+1); s>0; s--){ chk(); busy(true,`Server Google sibuk, mencoba lagi dalam ${s} dtk (${a+1}/4)...`,true); await sleep(1000); }
+        continue;
+      }
+      throw e;
+    }
   }
 }
 const outs = (j,type) => (j.steps||[]).filter(s => s.type==='model_output').flatMap(s => s.content||[]).filter(c => c.type===type);
@@ -78,7 +86,7 @@ ${G.cast ? 'Buat 2-4 tokoh berkepribadian berbeda (boleh ditambah "Narator"). Sc
 Balas HANYA JSON: {"judul":"maks 5 kata","gaya_visual":"deskripsi Inggris singkat yang menjaga tampilan tokoh/lokasi konsisten di semua gambar","mood":"Tenang|Ceria|Dramatis|Epik|Sedih","musik":"deskripsi musik latar dalam bahasa Inggris",
 "tokoh":[{"nama":"","gender":"pria|wanita|netral"}],
 "scenes":[{"pembicara":"","emosi":"gaya bicara bahasa Inggris, mis. warm and excited","narasi":"","visual":"deskripsi gambar bahasa Inggris, konkret, tanpa teks di gambar","gerak":"gerakan kamera/subjek bahasa Inggris untuk dianimasikan"}]}`;
-  const j = await gen(LS('gemModel','gemini-3.5-flash-lite'), {contents:[{parts:[{text:prompt}]}], generationConfig:{responseMimeType:'application/json', temperature:0.8}});
+  const j = await retry(() => gen(LS('gemModel','gemini-3.5-flash-lite'), {contents:[{parts:[{text:prompt}]}], generationConfig:{responseMimeType:'application/json', temperature:0.8}}));
   const d = JSON.parse(String(j.candidates[0].content.parts[0].text).replace(/```json|```/g,'').trim());
   d.scenes = (Array.isArray(d.scenes) ? d.scenes : []).filter(s => s && s.narasi).slice(0,12);
   if(!d.scenes.length) throw new Error('Storyboard kosong, coba ulangi');
