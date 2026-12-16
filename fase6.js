@@ -121,9 +121,301 @@ pAI = () => {
     <div class="card"><b>Caption & hashtag</b><select id="aiPlat" class="inp"><option>Instagram</option><option>TikTok</option><option>YouTube</option><option>WhatsApp Status</option></select>
     <button onclick="AI.caption()">Buat caption</button> <button onclick="AI.review()">Nilai karya</button></div>
     ${photo ? `<div class="card"><b>Mode potret</b><p class="muted">Buramkan latar belakang, objek tetap tajam.</p><button onclick="AI.portrait()">Buramkan latar</button></div>`
-      : `<div class="card"><b>Sutradara AI</b><p class="muted">Menyusun urutan klip, transisi, dan judul pembuka.</p><button onclick="AI.director()">Susun otomatis</button></div>`}
+      : `<div class="card"><b>Sutradara AI</b><p class="muted">Menyusun urutan klip, transisi, dan judul pembuka.</p><button onclick="AI.director()">Susun otomatis</button><button class="pri" onclick="DIR6.generate()">Bandingkan 3 versi</button><div id="dir6Results"></div></div>`}
     <div class="card"><b>Terjemahkan teks</b><select id="aiLang" class="inp"><option>Inggris</option><option>Indonesia</option><option>Mandarin</option><option>Jepang</option><option>Arab</option></select><button onclick="AI.translate()">Terjemahkan semua</button></div>`
     + _ai().replace('<h3>AI Tools</h3>','<h3>Alat cepat</h3>').replace(/<b>🤖 Saran Edit AI[\s\S]*?(<details)/, '<b>Koneksi Gemini</b>$1');
+};
+/* ===== Sutradara AI — 3 versi edit ===== */
+const DIR6_NAMES = {
+  hook: 'Hook Cepat',
+  story: 'Alur Cerita',
+  premium: 'Premium'
+};
+
+let dir6Result = null;
+let dir6Preview = null;
+let dir6Working = false;
+
+const dir6Signature = () => JSON.stringify(S.clips.map(c => [
+  c.id, c.in, c.out, c.speed, c.dur, c.tr?.type, c.tr?.dur
+]));
+
+function dir6Stop() {
+  if (!dir6Preview) return;
+  const p = dir6Preview;
+  dir6Preview = null;
+  clearTimeout(p.timer);
+  if (p.video) {
+    p.video.pause();
+    p.video.removeAttribute('src');
+    p.video.load();
+  }
+  if (p.host.isConnected) p.host.replaceChildren();
+}
+
+function dir6Show() {
+  const host = $('#dir6Results');
+  if (!host) return;
+  if (!dir6Result || dir6Result.signature !== dir6Signature()) {
+    host.replaceChildren();
+    return;
+  }
+  host.innerHTML = dir6Result.versions.map((v, i) => `
+    <div class="card">
+      <b>${DIR6_NAMES[v.key]} · ${v.duration.toFixed(1)} dtk</b>
+      <p class="muted">${esc(v.reason)}</p>
+      <p class="muted">Urutan: ${v.order.map(j => j + 1).join(' → ')}</p>
+      <button onclick="DIR6.preview(${i})">▶ Preview</button>
+      <button onclick="DIR6.apply(${i})">Terapkan</button>
+      <div id="dir6Preview${i}"></div>
+    </div>`).join('');
+}
+
+function dir6Validate(data, source) {
+  if (!Array.isArray(data?.versions) || data.versions.length !== 3) {
+    throw new Error('Gemini belum mengembalikan tiga versi lengkap. Coba lagi.');
+  }
+
+  const versions = Object.keys(DIR6_NAMES).map(key => {
+    const v = data.versions.find(x => x?.key === key);
+    const seen = new Set();
+
+    if (!Array.isArray(v?.clips) || v.clips.length !== source.length) {
+      throw new Error(`Daftar klip ${DIR6_NAMES[key]} tidak lengkap.`);
+    }
+
+    const order = [];
+    const clips = v.clips.map((p, i) => {
+      const j = p?.clip - 1;
+      if (!Number.isInteger(p?.clip) || !source[j] || seen.has(j)) {
+        throw new Error(`Nomor klip ${DIR6_NAMES[key]} tidak valid.`);
+      }
+      seen.add(j);
+      order.push(j);
+
+      const c = source[j], len = clipLen(c);
+      const min = Math.min(0.4, len);
+      const start = isVid(c) && Number.isFinite(p.start)
+        ? clamp(p.start, 0, len - min) : 0;
+      const end = Number.isFinite(p.end)
+        ? clamp(p.end, start + min, len) : len;
+      const type = i < source.length - 1 && Object.hasOwn(TRANS, p.transition)
+        ? p.transition : 'none';
+
+      return {
+        ...c,
+        ...(isVid(c)
+          ? {in: c.in + start * c.speed, out: Math.min(c.out, c.in + end * c.speed)}
+          : {dur: end}),
+        tr: {type, dur: type === 'none' ? 0 : 0.35}
+      };
+    });
+
+    const duration = clips.reduce((sum, c, i) => {
+      const next = clips[i + 1];
+      const overlap = next && c.tr.type !== 'none'
+        ? Math.min(c.tr.dur, clipLen(c) / 2, clipLen(next) / 2) : 0;
+      return sum + clipLen(c) - overlap;
+    }, 0);
+
+    return {key, order, clips, duration, reason: String(v.reason || '').slice(0, 350)};
+  });
+
+  const editKey = v => JSON.stringify(v.clips.map(c => [
+    c.id, c.in?.toFixed(2), c.out?.toFixed(2), c.dur?.toFixed(2), c.tr.type
+  ]));
+  if (new Set(versions.map(editKey)).size !== 3) {
+    throw new Error('Gemini memberi versi edit yang sama. Coba lagi.');
+  }
+
+  return versions;
+}
+
+window.DIR6 = {
+  async generate() {
+    if (dir6Working || S.mode !== 'video') return;
+    if (S.clips.length < 2 || S.clips.length > 12) {
+      return toast('Gunakan 2–12 klip untuk membandingkan versi.');
+    }
+    dir6Stop();
+    const signature = dir6Signature();
+    const source = cloneClips(S.clips);
+
+    dir6Working = true;
+    try {
+      await run('Menyusun 3 versi edit...', async () => {
+        const sheet = document.createElement('canvas');
+        sheet.width = 960;
+        sheet.height = Math.ceil(source.length / 4) * 135;
+        const ctx = sheet.getContext('2d');
+        ctx.font = 'bold 22px Arial';
+
+        source.forEach((c, i) => {
+          const x = (i % 4) * 240, y = Math.floor(i / 4) * 135;
+          ctx.fillStyle = '#141c2f';
+          ctx.fillRect(x, y, 240, 135);
+          if (c.poster?.width && c.poster?.height) {
+            const k = Math.min(240 / c.poster.width, 135 / c.poster.height);
+            const w = c.poster.width * k, h = c.poster.height * k;
+            ctx.drawImage(c.poster, x + (240 - w) / 2, y + (135 - h) / 2, w, h);
+          }
+          ctx.fillStyle = '#141c2f';
+          ctx.fillRect(x, y, 42, 30);
+          ctx.fillStyle = '#fff';
+          ctx.fillText(i + 1, x + 6, y + 23);
+        });
+
+        const info = source.map((c, i) => ({
+          clip: i + 1,
+          type: isVid(c) ? 'video' : 'foto',
+          duration: clipLen(c)
+        }));
+
+        const data = await ask(
+          `Kamu editor video. Nilai thumbnail bernomor dan metadata ini: ${JSON.stringify(info)}.
+Buat tiga versi yang benar-benar berbeda: hook (pembuka kuat dan ritme cepat),
+story (alur jelas), premium (visual terbaik diberi waktu dan transisi lembut).
+Untuk tiap versi pakai semua klip tepat sekali. start dan end dalam detik relatif
+terhadap awal klip yang sudah dipotong, 0 <= start < end <= duration.
+Untuk foto, start selalu 0. Pilih transition dari: ${Object.keys(TRANS).join(', ')}.
+Jangan mengklaim tahu isi dialog atau momen di luar thumbnail. Beri alasan
+singkat dalam Bahasa Indonesia, terutama kenapa klip pertama dipilih.
+Format: {"versions":[{"key":"hook","reason":"...","clips":[{"clip":1,"start":0,"end":2,"transition":"none"}]}]}.
+Sertakan juga key "story" dan "premium" di array yang sama.`,
+          sheet.toDataURL('image/jpeg', 0.82).split(',')[1]
+        );
+
+        if (S.mode !== 'video' || signature !== dir6Signature()) {
+          return toast('Timeline sudah berubah. Buat ulang saran AI.');
+        }
+        dir6Result = {signature, versions: dir6Validate(data, source)};
+      });
+    } finally {
+      dir6Working = false;
+      dir6Show();
+    }
+  },
+
+  preview(i) {
+    const v = dir6Result?.versions[i];
+    const host = $(`#dir6Preview${i}`);
+    if (!v || !host || dir6Result.signature !== dir6Signature()) {
+      return toast('Timeline sudah berubah. Buat ulang saran AI.');
+    }
+
+    dir6Stop();
+    const p = {host, timer: null, video: null};
+    dir6Preview = p;
+
+    const stop = document.createElement('button');
+    stop.textContent = '■ Stop preview';
+    stop.onclick = dir6Stop;
+    const media = document.createElement('div');
+    host.replaceChildren(stop, media);
+
+    const alive = () => dir6Preview === p && host.isConnected;
+    const fail = () => {
+      if (alive()) toast('Preview klip gagal dimuat.');
+      if (dir6Preview === p) dir6Stop();
+    };
+
+    function play(j) {
+      if (!alive() || j >= v.clips.length) {
+        if (dir6Preview === p) dir6Stop();
+        return;
+      }
+
+      clearTimeout(p.timer);
+      if (p.video) {
+        p.video.pause();
+        p.video.removeAttribute('src');
+        p.video.load();
+        p.video = null;
+      }
+      media.replaceChildren();
+      const c = v.clips[j];
+      const label = document.createElement('p');
+      label.className = 'muted';
+      label.textContent = `Klip ${v.order[j] + 1} · ${j + 1}/${v.clips.length}`;
+      media.append(label);
+
+      if (!isVid(c)) {
+        const cv = document.createElement('canvas');
+        const k = Math.min(1, 360 / c.w, 220 / c.h);
+        cv.width = Math.max(1, Math.round(c.w * k));
+        cv.height = Math.max(1, Math.round(c.h * k));
+        cv.style.maxWidth = '100%';
+        cv.getContext('2d').drawImage(c.el, 0, 0, cv.width, cv.height);
+        media.append(cv);
+        p.timer = setTimeout(() => play(j + 1), clipLen(c) * 1000);
+        return;
+      }
+
+      const video = document.createElement('video');
+      p.video = video;
+      video.muted = true;
+      video.playsInline = true;
+      video.style.cssText = 'width:100%;max-height:220px;background:#000';
+      media.append(video);
+
+      const active = () => alive() && p.video === video;
+      const next = () => { if (active()) play(j + 1); };
+      video.onerror = () => { if (active()) fail(); };
+      video.onended = next;
+      video.onloadedmetadata = () => {
+        if (!active()) return;
+        video.currentTime = c.in;
+        video.playbackRate = c.speed;
+        video.play().catch(() => { if (active()) fail(); });
+      };
+      video.ontimeupdate = () => {
+        if (active() && video.currentTime >= c.out - 0.03) next();
+      };
+      p.timer = setTimeout(() => {
+        if (!active()) {
+          if (dir6Preview === p) dir6Stop();
+          return;
+        }
+        if (video.currentTime < c.out - 0.1) fail();
+        else next();
+      }, clipLen(c) * 1000 + 12000);
+      video.src = c.url;
+    }
+
+    play(0);
+  },
+
+  apply(i) {
+    const v = dir6Result?.versions[i];
+    if (S.mode !== 'video' || !v || dir6Result.signature !== dir6Signature()) {
+      return toast('Timeline sudah berubah. Buat ulang saran AI.');
+    }
+
+    // Jangan geser cerita tanpa ikut menggeser teks atau rekaman yang terkunci waktu.
+    if (E().texts.length || S.vos?.length || S.vo) {
+      return toast('Timeline punya teks atau voice-over. Preview bisa, tetapi Terapkan belum didukung untuk timeline ini.');
+    }
+
+    dir6Stop();
+    pause();
+    pushHistory();
+    S.clips = cloneClips(v.clips);
+    S.selClip = 0;
+    S.T = 0;
+    dir6Result = null;
+    renderPanel();
+    syncMedia();
+    render();
+    toast(`${DIR6_NAMES[v.key]} diterapkan. Tekan Undo untuk kembali.`);
+  }
+};
+
+// Hentikan preview saat panel dirender ulang; tampilkan lagi kartu yang masih valid.
+const dir6BasePanel = renderPanel;
+renderPanel = () => {
+  dir6Stop();
+  dir6BasePanel();
+  dir6Show();
 };
 setMode(S.mode);
 })();
