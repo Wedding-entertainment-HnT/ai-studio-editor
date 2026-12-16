@@ -2,7 +2,121 @@
 (() => {
   'use strict';
 
-  const THREE_URL = 'https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js';
+  const THREE_URL = 'https://esm.sh/three@0.170.0';
+  const GLTF_URL = 'https://esm.sh/three@0.170.0/examples/jsm/loaders/GLTFLoader.js';
+  
+  const assets3d = { raka: null, dina: null, preset: 'pagi' };
+  const MAX_GLB_BYTES = 20 * 1024 * 1024;
+  
+  const SETS3D = {
+    pagi: {
+      name: 'Gudang Pagi',
+      sky: 0x202b42, ambient: 0xfff2d7, ground: 0x64748b,
+      ambientPower: 2.2, key: 0xffdb9a, keyPower: 3
+    },
+    malam: {
+      name: 'Loading Malam',
+      sky: 0x10182c, ambient: 0x9db9fb, ground: 0x253652,
+      ambientPower: 1.45, key: 0xffc886, keyPower: 3.4
+    }
+  };
+  
+  function disposeModel(root) {
+    const geometries = new Set();
+    const materials = new Set();
+    const textures = new Set();
+    const skeletons = new Set();
+    const bitmaps = new Set();
+  
+    root.traverse(o => {
+      if (o.geometry) geometries.add(o.geometry);
+      if (o.skeleton) skeletons.add(o.skeleton);
+      for (const m of [].concat(o.material || [])) {
+        materials.add(m);
+        for (const value of Object.values(m)) {
+          if (value?.isTexture) textures.add(value);
+        }
+      }
+    });
+  
+    textures.forEach(t => {
+      const image = t.source?.data;
+      if (typeof ImageBitmap !== 'undefined' && image instanceof ImageBitmap) {
+        bitmaps.add(image);
+      }
+      t.dispose();
+    });
+    bitmaps.forEach(b => b.close());
+    materials.forEach(m => m.dispose());
+    geometries.forEach(g => g.dispose());
+    skeletons.forEach(s => s.dispose());
+  }
+  
+  async function loadActor(T, file, x) {
+    const data = await file.arrayBuffer();
+    if (data.byteLength < 20 || new DataView(data).getUint32(0, true) !== 0x46546c67) {
+      throw new Error(`${file.name} bukan file GLB yang valid.`);
+    }
+  
+    const { GLTFLoader } = await import(GLTF_URL);
+    const loader = new GLTFLoader();
+  
+    // Versi ini hanya menerima model mandiri: tekstur harus tertanam di GLB.
+    loader.manager.setURLModifier(url => {
+      if (/^(blob:|data:)/i.test(url)) return url;
+      throw new Error('GLB merujuk aset eksternal. Ekspor ulang dengan tekstur tertanam.');
+    });
+  
+    const gltf = await loader.parseAsync(data, '');
+    const model = gltf.scene;
+  
+    try {
+      const bounds = new T.Box3().setFromObject(model);
+      const size = bounds.getSize(new T.Vector3());
+      const center = bounds.getCenter(new T.Vector3());
+  
+      if (!Number.isFinite(size.y) || size.y <= 0 || size.y / Math.max(size.x, size.z) < 0.2) {
+        throw new Error('Model tidak cocok untuk slot karakter. Gunakan model karakter berdiri.');
+      }
+  
+      const scale = 1.98 / size.y;
+      const fit = new T.Group();
+      fit.scale.setScalar(scale);
+      fit.position.set(-center.x * scale, -bounds.min.y * scale, -center.z * scale);
+      fit.add(model);
+  
+      const root = new T.Group();
+      root.position.x = x;
+      root.add(fit);
+  
+      const mixer = new T.AnimationMixer(model);
+      const find = names => gltf.animations.find(a => names.test(a.name));
+      const idleClip = find(/idle|stand|diam/i);
+      const talkClip = find(/talk|speak|gesture|bicara/i);
+      const idle = idleClip ? mixer.clipAction(idleClip).play() : null;
+      const talk = talkClip && talkClip !== idleClip
+        ? mixer.clipAction(talkClip).play() : null;
+  
+      return {
+        root,
+        frame(t, active, direction) {
+          root.rotation.y = direction * (active ? 0.12 : 0.25);
+          // Tanpa animasi yang cocok, karakter tetap tampil dalam pose model.
+          if (idle) idle.setEffectiveWeight(active && talk ? 0 : 1);
+          if (talk) talk.setEffectiveWeight(active ? 1 : 0);
+          mixer.setTime(t);
+        },
+        dispose() {
+          mixer.stopAllAction();
+          mixer.uncacheRoot(model);
+          disposeModel(model);
+        }
+      };
+    } catch (e) {
+      disposeModel(model);
+      throw e;
+    }
+  }
   const WIDTH = 960, HEIGHT = 540, FPS = 30, SECONDS = 6;
 
   let threePromise;
@@ -19,10 +133,11 @@
     return threePromise;
   }
 
-  function makeStage(T) {
+  async function makeStage(T, config = { ...assets3d }) {
+    const look = SETS3D[config.preset] || SETS3D.pagi;
     const scene = new T.Scene();
-    scene.background = new T.Color(0x202b42);
-    scene.fog = new T.Fog(0x202b42, 13, 27);
+    scene.background = new T.Color(look.sky);
+    scene.fog = new T.Fog(look.sky, 13, 27);
 
     const camera = new T.PerspectiveCamera(40, WIDTH / HEIGHT, 0.1, 50);
     const renderer = new T.WebGLRenderer({ antialias: true });
@@ -31,8 +146,8 @@
     renderer.outputColorSpace = T.SRGBColorSpace;
     renderer.domElement.style.cssText = 'display:block;width:100%;border-radius:8px';
 
-    scene.add(new T.HemisphereLight(0xfff2d7, 0x64748b, 2.2));
-    const key = new T.DirectionalLight(0xffdb9a, 3);
+    scene.add(new T.HemisphereLight(look.ambient, look.ground, look.ambientPower));
+    const key = new T.DirectionalLight(look.key, look.keyPower);
     key.position.set(4, 8, 5);
     scene.add(key);
 
@@ -114,6 +229,31 @@
     const raka = character(-0.84, 0x225583, 0xc68c62);
     const dina = character( 0.84, 0x237568, 0xe0a982);
 
+    const imported = [];
+    
+    try {
+      for (const [file, fallback, x] of [
+        [config.raka, raka, -0.84],
+        [config.dina, dina, 0.84]
+      ]) {
+        if (!file) continue;
+    
+        const actor = await loadActor(T, file, x);
+        imported.push(actor);
+        fallback.root.visible = false;
+        scene.add(actor.root);
+      }
+    } catch (e) {
+      imported.forEach(a => a.dispose());
+      cube.dispose();
+      sphere.dispose();
+      materials.forEach(m => m.dispose());
+      renderer.dispose();
+      renderer.forceContextLoss();
+      throw e;
+    }
+    
+
     function frame(t) {
       const first = t < SECONDS / 2;
 
@@ -129,6 +269,10 @@
       const u = Math.min(1, t / SECONDS);
       camera.position.set(2.6 - u * 4.7, 2.35, 6.6 - u * 0.9);
       camera.lookAt(0, 1.12, -0.35);
+      for (const actor of imported) {
+        const left = actor.root.position.x < 0;
+        actor.frame(t, left ? first : !first, left ? 1 : -1);
+      } 
       renderer.render(scene, camera);
     }
 
@@ -136,6 +280,7 @@
       canvas: renderer.domElement,
       frame,
       dispose() {
+        imported.forEach(actor => actor.dispose());
         cube.dispose();
         sphere.dispose();
         materials.forEach(m => m.dispose());
@@ -164,7 +309,11 @@
       const T = await loadThree();
       if (!host.isConnected || working) return;
       stopPreview();
-      const stage = makeStage(T);
+      const stage = await makeStage(T);
+      if (!host.isConnected || working) {
+        stage.dispose();
+        return;
+      }
       const p = { stage, host, raf: 0 };
       preview = p;
       host.replaceChildren(stage.canvas);
@@ -204,7 +353,7 @@
         recorder.onerror = e => reject(e.error || new Error('Rekaman 3D gagal.'));
         recorder.onstop = () => {
           if (!chunks.length) return reject(new Error('Rekaman 3D kosong.'));
-          resolve(new File(chunks, 'Studio 3D - Gudang Pagi.webm', {
+          resolve(new File(chunks, `Studio 3D - ${SETS3D[assets3d.preset].name}.webm`, {
             type: 'video/webm'
           }));
         };
@@ -283,7 +432,38 @@
     }
   }
 
-  window.STUDIO3D = { preview: showPreview, stop: stopPreview, add: addToTimeline };
+  window.STUDIO3D = {
+    preview: showPreview,
+    stop: stopPreview,
+    add: addToTimeline,
+  
+    upload(slot, input) {
+      if (working || !['raka', 'dina'].includes(slot)) return;
+      const file = input.files?.[0];
+      if (!file) return;
+  
+      if (!/\.glb$/i.test(file.name) || file.size > MAX_GLB_BYTES) {
+        input.value = '';
+        return toast('Pilih file .glb dengan ukuran maksimal 20 MB.');
+      }
+  
+      assets3d[slot] = file;
+      renderPanel();
+    },
+  
+    reset(slot) {
+      if (working || !['raka', 'dina'].includes(slot)) return;
+      assets3d[slot] = null;
+      renderPanel();
+    },
+  
+    preset(value) {
+      if (working || !Object.hasOwn(SETS3D, value)) return;
+      assets3d.preset = value;
+      renderPanel();
+    }
+  };
+
 
   TOOLS.video.splice(2, 0, ['studio3d',
     '<svg viewBox="0 0 24 24"><path d="m12 3 9 5v8l-9 5-9-5V8zM3 8l9 5 9-5M12 13v8"/></svg>',
@@ -298,7 +478,27 @@
     $('#panel').innerHTML = `
       <h3>Studio 3D Lokal</h3>
       <div class="card">
-        <b>Gudang Pagi</b>
+        <b>Karakter & suasana</b>
+        <div class="row">
+          <label>Preset suasana</label>
+          <select class="inp" onchange="STUDIO3D.preset(this.value)">
+            ${Object.entries(SETS3D).map(([id, set]) =>
+              `<option value="${id}" ${assets3d.preset === id ? 'selected' : ''}>
+                ${esc(set.name)}
+              </option>`
+            ).join('')}
+          </select>
+        </div>
+        ${['raka', 'dina'].map(slot => `
+          <div class="row">
+            <label>${slot === 'raka' ? 'Raka · kiri' : 'Dina · kanan'}</label>
+            <p class="muted">${esc(assets3d[slot]?.name || 'Karakter bawaan')}</p>
+            <input class="inp" type="file" accept=".glb"
+              onchange="STUDIO3D.upload('${slot}',this)">
+            ${assets3d[slot] ? `<button onclick="STUDIO3D.reset('${slot}')">
+              Kembali ke bawaan</button>` : ''}
+          </div>
+        `).join('')}
         <p class="muted">Raka dan Dina · 6 detik · 960 × 540 · tanpa suara</p>
         <button onclick="STUDIO3D.preview()">Preview 3D</button>
         <button onclick="STUDIO3D.stop()">Stop</button>
