@@ -114,11 +114,37 @@ const decodeImg = d => new Promise((res,rej) => {
 async function makeImg(s,i){
   const look = G.plan.gaya_visual ? G.plan.gaya_visual + '. ' : '';
   const prompt = `${look}${s.visual || s.narasi}. Style: ${STYLES[G.style]}. No text, no letters, no watermark.`;
+  const refs = [...new Set(s.characterIds || [])].map(id => {
+    const ref = characterRefs.get(id);
+    const name = G.plan.tokoh[id]?.nama;
+    if (!name || !ref?.approved) {
+      throw new Error(`Scene ${i + 1}: setujui ulang referensi tokoh sebelum produksi.`);
+    }
+    return {name, data: ref.data};
+  });
+
+  const input = refs.length ? [
+    ...refs.flatMap(ref => [
+      {type: 'text', text: `The next image is the visual reference for ${JSON.stringify(ref.name)}.`},
+      {type: 'image', data: ref.data, mime_type: 'image/jpeg'}
+    ]),
+    {type: 'text', text:
+      `${prompt}\nUse the provided references for the visible characters. ` +
+      `Preserve each character's facial identity, hairstyle, and clothing. ` +
+      `Adapt the pose, lighting, and camera angle to the scene. ` +
+      `Do not swap identities or put character names on the image.`}
+  ] : prompt;
   const models = [...new Set([LS('genImg','gemini-nano-banana-2.1'), 'gemini-3.1-flash-image'])];
   let last;
   for(const model of models){
+  if (refs.length) {
+    throw new Error(
+      `Scene ${i + 1}: gambar dengan referensi gagal. ` +
+      `Cek model gambar atau kuota Gemini. ${last?.message || ''}`
+    );
+  }     
     try{
-      const j = await retry(() => inter({model, input:prompt, response_format:{type:'image', aspect_ratio:G.ratio}}));
+      const j = await retry(() => inter({model, input, response_format:{type:'image', aspect_ratio:G.ratio}}));
       const d = outs(j,'image').pop();
       if(!d) throw new Error('Respons tanpa gambar: ' + JSON.stringify(j).slice(0,300));
       return await decodeImg(d);
@@ -234,7 +260,12 @@ async function draft(){
   if(!G.topic.trim()) return toast('Tulis topik atau naskah dulu');
   if(!hasKey()) return toast('Isi API key Gemini dulu (AI Tools → Pengaturan API Key)');
   G.working = true; G.cancel = false;
-  try{ busy(true,'Menyusun storyboard...'); G.plan = await storyboard(); }
+   try{
+     busy(true,'Menyusun storyboard...');
+     const plan = await storyboard();
+     characterRefs.clear();
+     G.plan = plan;
+   }
   catch(e){ console.error(e); toast('Storyboard gagal: ' + (e.message||e)); }
   busy(false); G.working = false; renderPanel();
 }
@@ -326,14 +357,139 @@ stopRecord = () => { if(G.working){ G.cancel = true; busy(true,'Membatalkan...')
 /* ===== 7. Panel ===== */
 const sel = (label, key, list, cur, num) => `<div class="row"><label>${label}</label><select class="inp" onchange="GEN2.s('${key}',${num?'+this.value':'this.value'})">${
   list.map(v => { const [val,txt] = Array.isArray(v) ? v : [v,v]; return `<option value="${esc(val)}" ${String(val)===String(cur)?'selected':''}>${esc(txt)}</option>`; }).join('')}</select></div>`;
+/* ===== Kunci Karakter — referensi visual per storyboard ===== */
+const characterRefs = new Map();
+const CHARACTER_MAX_EDGE = 768;
+const CHARACTER_MAX_BYTES = 10 * 1024 * 1024;
+
+async function readCharacterRef(file) {
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+    throw new Error('Pakai gambar JPG, PNG, atau WebP.');
+  }
+  if (file.size > CHARACTER_MAX_BYTES) {
+    throw new Error('Ukuran gambar maksimal 10 MB.');
+  }
+
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+
+    const scale = Math.min(1, CHARACTER_MAX_EDGE /
+      Math.max(img.naturalWidth, img.naturalHeight));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#f4f2ed';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+    return canvas.toDataURL('image/jpeg', 0.86).split(',')[1];
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+window.CHAR9 = {
+  async upload(i, input) {
+    const file = input.files?.[0], plan = G.plan;
+    if (!file || !plan?.tokoh[i] || G.working) return;
+    input.disabled = true;
+    try {
+      const data = await readCharacterRef(file);
+      if (G.plan !== plan || G.working) return;
+      characterRefs.set(i, {data, approved: false});
+      renderPanel();
+    } catch (e) {
+      toast('Referensi gagal dimuat: ' + e.message);
+    } finally {
+      input.disabled = false;
+      input.value = '';
+    }
+  },
+
+  approve(i) {
+    const ref = characterRefs.get(i);
+    if (!G.working && ref) {
+      ref.approved = true;
+      renderPanel();
+    }
+  },
+
+  remove(i) {
+    if (G.working || !G.plan) return;
+    characterRefs.delete(i);
+    G.plan.scenes.forEach(s => {
+      s.characterIds = (s.characterIds || []).filter(id => id !== i);
+    });
+    renderPanel();
+  },
+
+  cast(sceneIndex, select) {
+    if (G.working || !G.plan?.scenes[sceneIndex]) return;
+    G.plan.scenes[sceneIndex].characterIds = Array.from(
+      select.selectedOptions,
+      option => Number(option.value)
+    ).filter(i => characterRefs.get(i)?.approved);
+  }
+};
+
+function characterCards(plan) {
+  return `<div class="card">
+    <b>Kunci Karakter</b>
+    <p class="muted">Unggah satu gambar yang memperlihatkan wajah dan pakaian
+    tiap tokoh. Setujui gambarnya, lalu pilih tokoh yang terlihat di tiap scene.
+    Referensi hanya disimpan selama halaman ini terbuka. Gambar yang disetujui
+    dan dipilih akan dikirim ke Gemini saat produksi.</p>
+    ${plan.tokoh.map((t, i) => {
+      const ref = characterRefs.get(i);
+      return `<div class="row">
+        <label>${esc(t.nama)}<span>${ref?.approved ? 'Disetujui' :
+          ref ? 'Perlu ditinjau' : 'Belum ada'}</span></label>
+        ${ref ? `<img src="data:image/jpeg;base64,${ref.data}"
+          alt="Referensi ${esc(t.nama)}"
+          style="display:block;max-width:100%;max-height:140px;margin-bottom:8px">` : ''}
+        <input class="inp" type="file" accept="image/jpeg,image/png,image/webp"
+          onchange="CHAR9.upload(${i},this)">
+        ${ref && !ref.approved ? `<button onclick="CHAR9.approve(${i})">
+          Setujui referensi</button>` : ''}
+        ${ref ? `<button onclick="CHAR9.remove(${i})">Hapus referensi</button>` : ''}
+      </div>`;
+    }).join('')}
+  </div>`;
+}
+
+function characterSceneSelect(plan, scene, sceneIndex) {
+  const options = plan.tokoh.flatMap((t, i) =>
+    characterRefs.get(i)?.approved
+      ? [`<option value="${i}" ${(scene.characterIds || []).includes(i) ?
+          'selected' : ''}>${esc(t.nama)}</option>`]
+      : []
+  ).join('');
+
+  if (!options) return '';
+  return `<div class="row">
+    <label for="char9-${sceneIndex}">Tokoh yang terlihat di gambar</label>
+    <select id="char9-${sceneIndex}" class="inp" multiple
+      onchange="CHAR9.cast(${sceneIndex},this)">${options}</select>
+    <p class="muted">Boleh kosong, misalnya untuk scene produk atau pemandangan.
+    Di desktop, tahan Ctrl/Cmd untuk memilih beberapa tokoh.</p>
+  </div>`;
+}
+
 function planUI(){
   const p = G.plan; if(!p) return '';
   const names = p.tokoh.map(t => t.nama);
   return `<h3>Storyboard: ${esc(p.judul||'')}</h3>
+    ${characterCards(p)}
     <div class="card"><b>Suara tokoh</b>${p.tokoh.map((t,i) => `<div class="row"><label>${esc(t.nama)}<span>${esc(t.gender||'')}</span></label>
       <select class="inp" onchange="GEN2.voice(${i},this.value)">${ALLV.map(v => `<option ${p.voices[t.nama]===v?'selected':''}>${v}</option>`).join('')}</select></div>`).join('')}</div>
     ${p.scenes.map((s,i) => `<div class="card"><b>Scene ${i+1}</b>
       <select class="inp" onchange="GEN2.sc(${i},'pembicara',this.value)">${names.map(n => `<option ${n===s.pembicara?'selected':''}>${esc(n)}</option>`).join('')}</select>
+      ${characterSceneSelect(p, s, i)}
       <textarea class="inp" rows="3" oninput="GEN2.sc(${i},'narasi',this.value)">${esc(s.narasi)}</textarea>
       <details><summary>Visual &amp; gerakan (Inggris)</summary>
         <textarea class="inp" rows="3" oninput="GEN2.sc(${i},'visual',this.value)">${esc(s.visual||'')}</textarea>
@@ -371,7 +527,12 @@ window.GEN2 = {
   m(k,v){ try{ localStorage.setItem(k, v.trim()); }catch(e){} },
   voice(i,v){ G.plan.voices[G.plan.tokoh[i].nama] = v; },
   sc(i,k,v){ G.plan.scenes[i][k] = v; },
-  reset(){ G.plan = null; renderPanel(); },
+   reset(){
+     if (G.working) return;
+     characterRefs.clear();
+     G.plan = null;
+     renderPanel();
+   },
   draft, go: produce
 };
 
