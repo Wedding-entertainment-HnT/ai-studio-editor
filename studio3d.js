@@ -59,7 +59,7 @@
     }
   
     const { GLTFLoader } = await import(GLTF_URL);
-    const loader = new GLTFLoader();
+    const loader = new GLTFLoader(new T.LoadingManager());
   
     // Versi ini hanya menerima model mandiri: tekstur harus tertanam di GLB.
     loader.manager.setURLModifier(url => {
