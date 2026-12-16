@@ -333,7 +333,15 @@
   }
 
   async function recordStage(stage) {
-    if (!window.MediaRecorder || !stage.canvas.captureStream) {
+    const canvas = stage?.canvas;
+  
+    if (!canvas || typeof stage.frame !== 'function') {
+      throw new Error(
+        'Adegan 3D belum siap. Cek await makeStage(T) dan nilai return makeStage().'
+      );
+    }
+  
+    if (!window.MediaRecorder || typeof canvas.captureStream !== 'function') {
       throw new Error('Browser belum mendukung rekam Canvas. Coba Chrome atau Edge desktop.');
     }
 
@@ -342,7 +350,7 @@
     if (!mimeType) throw new Error('Rekaman WebM tidak didukung di browser ini.');
 
     stage.frame(0);
-    const stream = stage.canvas.captureStream(FPS);
+    const stream = canvas.captureStream(FPS);
     let raf = 0, timeout = 0, recorder;
 
     try {
@@ -394,7 +402,7 @@
 
     try {
       const T = await loadThree();
-      stage = makeStage(T);
+      stage = await makeStage(T);
       const file = await recordStage(stage);
       const clip = await makeVideoClip(file);
 
