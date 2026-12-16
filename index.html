@@ -126,7 +126,7 @@ const uid = () => 'c' + (++uidN);
 const musicEl = new Audio(); musicEl.preload = 'auto';
 const cloneEd = e => ({...e, adj:{...e.adj}, texts:JSON.parse(JSON.stringify(e.texts))});
 const cloneClips = a => a.map(c => ({...c, tr:{...c.tr}}));
-const snap = () => ({mode:S.mode, ed:cloneEd(E()), src:S.src, clips:cloneClips(S.clips), music:S.music?{...S.music}:null, origVol:S.origVol, selClip:S.selClip});
+let snap = () => ({mode:S.mode, ed:cloneEd(E()), src:S.src, clips:cloneClips(S.clips), music:S.music?{...S.music}:null, origVol:S.origVol, selClip:S.selClip});
 function pushHistory(){ history.push(snap()); if(history.length>50) history.shift(); future = []; }
 function restore(s){
   if(S.mode!==s.mode) setMode(s.mode);
