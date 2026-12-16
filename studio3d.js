@@ -118,6 +118,107 @@
     }
   }
   const WIDTH = 960, HEIGHT = 540, FPS = 30, SECONDS = 6;
+  let script3d = '';
+  let libraryBusy = false;
+  
+  function build3dPlan(text) {
+    const lines = text.split(/\r?\n/).map((text, i) => ({
+      text: text.trim(), line: i + 1
+    })).filter(x => x.text);
+  
+    if (lines.length > 12) {
+      throw new Error('Maksimal 12 baris dialog per klip.');
+    }
+  
+    let duration = 0;
+    const segments = lines.map(({text, line}) => {
+      const match = /^(raka|dina)\s*:\s*(.+)$/i.exec(text);
+      if (!match || !match[2].trim()) {
+        throw new Error(`Baris ${line}: pakai format Raka: dialog atau Dina: dialog.`);
+      }
+  
+      const dialogue = match[2].trim();
+      if (dialogue.length > 120) {
+        throw new Error(`Baris ${line}: maksimal 120 karakter. Pecah dialog yang panjang.`);
+      }
+  
+      const speaker = match[1].toLowerCase();
+      const start = duration;
+      duration += Math.max(2.2, dialogue.split(/\s+/).length / 2.7 + 0.45);
+      return {speaker, dialogue, start, end: duration};
+    });
+  
+    if (duration > 60) {
+      throw new Error('Durasi maksimal 60 detik per klip. Bagi naskah jadi dua klip.');
+    }
+  
+    return {segments, duration: duration || SECONDS};
+  }
+  
+  // Database terpisah: tidak mengubah autosave proyek editor.
+  async function studio3dLibrary(mode, data) {
+    const db = await new Promise((resolve, reject) => {
+      const req = indexedDB.open('aistudio-studio3d', 1);
+      req.onupgradeneeded = () => req.result.createObjectStore('presets');
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  
+    try {
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction('presets', mode);
+        const store = tx.objectStore('presets');
+        const req = mode === 'readwrite'
+          ? store.put(data, 'utama') : store.get('utama');
+  
+        tx.oncomplete = () => resolve(req.result);
+        tx.onabort = () => reject(tx.error || new Error('Penyimpanan dibatalkan.'));
+        tx.onerror = () => reject(tx.error || new Error('Penyimpanan gagal.'));
+      });
+    } finally {
+      db.close();
+    }
+  }
+  
+  async function save3dLibrary() {
+    if (libraryBusy || working) return;
+    libraryBusy = true;
+    try {
+      const config = {...assets3d, script: script3d};
+      await studio3dLibrary('readwrite', config);
+      toast('Model, suasana, dan naskah disimpan di browser ini.');
+    } catch (e) {
+      toast('Pustaka gagal disimpan: ' + e.message);
+    } finally {
+      libraryBusy = false;
+    }
+  }
+  
+  async function load3dLibrary() {
+    if (libraryBusy || working) return;
+    libraryBusy = true;
+    try {
+      const saved = await studio3dLibrary('readonly');
+      if (!saved) return toast('Belum ada preset yang disimpan.');
+      if (S.mode !== 'video' || S.tool !== 'studio3d') return;
+  
+      if (!confirm('Muat model, suasana, dan naskah tersimpan ke panel Studio 3D?')) {
+        return;
+      }
+  
+      assets3d.raka = saved.raka || null;
+      assets3d.dina = saved.dina || null;
+      assets3d.preset = Object.hasOwn(SETS3D, saved.preset) ? saved.preset : 'pagi';
+      script3d = typeof saved.script === 'string' ? saved.script : '';
+      renderPanel();
+      toast('Pustaka Studio 3D dimuat. Timeline tidak berubah.');
+    } catch (e) {
+      toast('Pustaka gagal dimuat: ' + e.message);
+    } finally {
+      libraryBusy = false;
+    }
+  }
+  
 
   let threePromise;
   let preview = null;
@@ -133,7 +234,7 @@
     return threePromise;
   }
 
-  async function makeStage(T, config = { ...assets3d }) {
+  async function makeStage(T, config = { ...assets3d }, plan = build3dPlan('')) {
     const look = SETS3D[config.preset] || SETS3D.pagi;
     const scene = new T.Scene();
     scene.background = new T.Color(look.sky);
@@ -253,9 +354,59 @@
       throw e;
     }
     
+    const output = plan.segments.length ? document.createElement('canvas') : null;
+    let outputCtx = null;
+    
+    if (output) {
+      output.width = WIDTH;
+      output.height = HEIGHT;
+      output.style.cssText = renderer.domElement.style.cssText;
+      outputCtx = output.getContext('2d');
+    }
+    
+    function draw3dSubtitle(line) {
+      const ctx = outputCtx;
+      ctx.drawImage(renderer.domElement, 0, 0);
+    
+      const name = line.speaker === 'raka' ? 'Raka' : 'Dina';
+      const text = `${name}: ${line.dialogue}`;
+    
+      ctx.font = '600 28px system-ui, sans-serif';
+      const lines = [];
+      let row = '';
+    
+      // Pecah berdasarkan lebar tampilan, termasuk kata yang terlalu panjang.
+      for (const char of text) {
+        if (row && ctx.measureText(row + char).width > WIDTH - 180) {
+          lines.push(row.trim());
+          row = char.trimStart();
+        } else {
+          row += char;
+        }
+      }
+      if (row) lines.push(row.trim());
+    
+      const rowHeight = 35;
+      const boxHeight = lines.length * rowHeight + 24;
+      const y = HEIGHT - boxHeight - 22;
+    
+      ctx.fillStyle = 'rgba(12, 19, 34, 0.88)';
+      ctx.fillRect(64, y, WIDTH - 128, boxHeight);
+      ctx.fillStyle = '#d9bc7a';
+      ctx.fillRect(64, y, 4, boxHeight);
+      ctx.fillStyle = '#fff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+    
+      lines.forEach((value, i) => {
+        ctx.fillText(value, WIDTH / 2, y + 12 + rowHeight * (i + 0.5));
+      });
+    }
 
     function frame(t) {
-      const first = t < SECONDS / 2;
+      const line = plan.segments.find(s => t < s.end) || plan.segments.at(-1);
+      const first = line ? line.speaker === 'raka' : t < SECONDS / 2;
+
 
       for (const [c, active, direction] of [[raka, first, 1], [dina, !first, -1]]) {
         c.root.rotation.y = direction * (active ? 0.12 : 0.25);
@@ -266,18 +417,24 @@
         c.arms[1].rotation.x = active ? -0.7 - Math.sin(t * 4) * 0.22 : 0;
       }
 
-      const u = Math.min(1, t / SECONDS);
-      camera.position.set(2.6 - u * 4.7, 2.35, 6.6 - u * 0.9);
-      camera.lookAt(0, 1.12, -0.35);
+      const u = Math.min(1, t / plan.duration);
+      const focus = line ? (first ? -0.52 : 0.52) : 0;
+      
+      camera.position.set(2.6 - u * 4.7 + focus * 0.5, 2.35, 6.6 - u * 0.9);
+      camera.lookAt(focus, 1.12, -0.35);
+
       for (const actor of imported) {
         const left = actor.root.position.x < 0;
         actor.frame(t, left ? first : !first, left ? 1 : -1);
       } 
       renderer.render(scene, camera);
+      if (outputCtx && line) draw3dSubtitle(line);
     }
 
     return {
-      canvas: renderer.domElement,
+      canvas: output || renderer.domElement,
+      duration: plan.duration,
+      presetName: look.name,
       frame,
       dispose() {
         imported.forEach(actor => actor.dispose());
@@ -309,7 +466,8 @@
       const T = await loadThree();
       if (!host.isConnected || working) return;
       stopPreview();
-      const stage = await makeStage(T);
+      const plan = build3dPlan(script3d);
+      const stage = await makeStage(T, { ...assets3d }, plan);
       if (!host.isConnected || working) {
         stage.dispose();
         return;
@@ -322,7 +480,7 @@
       function tick(now) {
         if (preview !== p) return;
         if (!host.isConnected) return stopPreview();
-        stage.frame(((now - start) / 1000) % SECONDS);
+        stage.frame(((now - start) / 1000) % stage.duration);
         p.raf = requestAnimationFrame(tick);
       }
       p.raf = requestAnimationFrame(tick);
@@ -361,7 +519,7 @@
         recorder.onerror = e => reject(e.error || new Error('Rekaman 3D gagal.'));
         recorder.onstop = () => {
           if (!chunks.length) return reject(new Error('Rekaman 3D kosong.'));
-          resolve(new File(chunks, `Studio 3D - ${SETS3D[assets3d.preset].name}.webm`, {
+          resolve(new File(chunks, `Studio 3D - ${stage.presetName}.webm`, {
             type: 'video/webm'
           }));
         };
@@ -370,13 +528,13 @@
         const start = performance.now();
         timeout = setTimeout(() => reject(new Error(
           'Render terlalu lama. Biarkan tab editor tetap terlihat saat merekam.'
-        )), (SECONDS + 8) * 1000);
+        )), (stage.duration + 8) * 1000);
 
         function tick(now) {
           try {
             const t = (now - start) / 1000;
-            stage.frame(Math.min(t, SECONDS));
-            if (t >= SECONDS) recorder.stop();
+            stage.frame(Math.min(t, stage.duration));
+            if (t >= stage.duration) recorder.stop();
             else raf = requestAnimationFrame(tick);
           } catch (e) {
             reject(e);
@@ -402,7 +560,8 @@
 
     try {
       const T = await loadThree();
-      stage = await makeStage(T);
+      const plan = build3dPlan(script3d);
+      stage = await makeStage(T, {...assets3d}, plan);
       const file = await recordStage(stage);
       const clip = await makeVideoClip(file);
 
@@ -444,6 +603,12 @@
     preview: showPreview,
     stop: stopPreview,
     add: addToTimeline,
+    script(value) {
+      if (!working) script3d = value;
+    },
+    saveLibrary: save3dLibrary,
+    loadLibrary: load3dLibrary,
+    
   
     upload(slot, input) {
       if (working || !['raka', 'dina'].includes(slot)) return;
@@ -479,41 +644,75 @@
   ]);
 
   const basePanel = renderPanel;
+  
   renderPanel = () => {
     stopPreview();
-    if (S.mode !== 'video' || S.tool !== 'studio3d') return basePanel();
-
+  
+    if (S.mode !== 'video' || S.tool !== 'studio3d') {
+      return basePanel();
+    }
+  
     $('#panel').innerHTML = `
       <h3>Studio 3D Lokal</h3>
+  
       <div class="card">
-        <b>Karakter & suasana</b>
+        <b>Karakter &amp; suasana</b>
+  
         <div class="row">
-          <label>Preset suasana</label>
-          <select class="inp" onchange="STUDIO3D.preset(this.value)">
-            ${Object.entries(SETS3D).map(([id, set]) =>
-              `<option value="${id}" ${assets3d.preset === id ? 'selected' : ''}>
+          <label for="studio3dPreset">Preset suasana</label>
+          <select id="studio3dPreset" class="inp"
+            onchange="STUDIO3D.preset(this.value)">
+            ${Object.entries(SETS3D).map(([id, set]) => `
+              <option value="${id}" ${assets3d.preset === id ? 'selected' : ''}>
                 ${esc(set.name)}
-              </option>`
-            ).join('')}
+              </option>
+            `).join('')}
           </select>
         </div>
+  
         ${['raka', 'dina'].map(slot => `
           <div class="row">
-            <label>${slot === 'raka' ? 'Raka · kiri' : 'Dina · kanan'}</label>
+            <label for="studio3d-${slot}">
+              ${slot === 'raka' ? 'Raka · kiri' : 'Dina · kanan'}
+            </label>
             <p class="muted">${esc(assets3d[slot]?.name || 'Karakter bawaan')}</p>
-            <input class="inp" type="file" accept=".glb"
-              onchange="STUDIO3D.upload('${slot}',this)">
-            ${assets3d[slot] ? `<button onclick="STUDIO3D.reset('${slot}')">
-              Kembali ke bawaan</button>` : ''}
+            <input id="studio3d-${slot}" class="inp" type="file" accept=".glb"
+              onchange="STUDIO3D.upload('${slot}', this)">
+            ${assets3d[slot] ? `
+              <button onclick="STUDIO3D.reset('${slot}')">Kembali ke bawaan</button>
+            ` : ''}
           </div>
         `).join('')}
-        <p class="muted">Raka dan Dina · 6 detik · 960 × 540 · tanpa suara</p>
+      </div>
+  
+      <div class="card">
+        <b>Naskah &amp; pustaka</b>
+  
+        <div class="row">
+          <label for="studio3dScript">Naskah dialog lokal</label>
+          <textarea id="studio3dScript" class="inp" rows="5" maxlength="2000"
+            placeholder="Raka: Barang sudah siap?&#10;Dina: Sudah. Tinggal cek surat jalan."
+            oninput="STUDIO3D.script(this.value)">${esc(script3d)}</textarea>
+          <p class="muted">
+            Tulis satu pembicara per baris. Kosongkan untuk demo 6 detik.
+            Kalau ada naskah, subtitle ikut masuk ke klip. Klip masih tanpa suara.
+          </p>
+        </div>
+  
+        <button onclick="STUDIO3D.saveLibrary()">Simpan Pustaka</button>
+        <button onclick="STUDIO3D.loadLibrary()">Muat Pustaka</button>
+      </div>
+  
+      <div class="card">
+        <b>Preview &amp; timeline</b>
         <button onclick="STUDIO3D.preview()">Preview 3D</button>
         <button onclick="STUDIO3D.stop()">Stop</button>
         <div id="studio3dPreview" style="margin:10px 0"></div>
         <button class="pri" onclick="STUDIO3D.add()">Masukkan ke Timeline</button>
-        <p class="muted">Tidak perlu API key. Three.js dimuat saat pertama dipakai.</p>
-      </div>`;
+        <p class="muted">960 × 540 · tanpa API key. Three.js dimuat saat pertama dipakai.</p>
+      </div>
+    `;
+  
     $('#timeline').style.display = S.clips.length ? 'block' : 'none';
   };
 
