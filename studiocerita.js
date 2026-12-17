@@ -6,27 +6,8 @@
   }));
 
   let running = false;
-  const STORY_API = 'https://studio-cerita-api.hizulwahyudin05.workers.dev';
-  let storyToken = '';
   let storyDraft = '';
-
-  async function storyRequest(action, data) {
-    const res = await fetch(STORY_API, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${storyToken}`
-      },
-      body: JSON.stringify({action, ...data})
-    });
-
-    if (!res.ok) {
-      if (res.status === 401) storyToken = '';
-      const info = await res.json().catch(() => null);
-      throw new Error(info?.error || `Generator tidak tersedia (${res.status}).`);
-    }
-    return res;
-  }
+  let mic = null;
 
   async function makeStoryIllustration(scene, i) {
     const canvas = document.createElement('canvas');
@@ -118,60 +99,141 @@
     return new File([blob], `Ilustrasi-Adegan-${i + 1}.png`, {type: 'image/png'});
   }
 
+  function splitStory(text) {
+    // Jika ada tepat tiga blok, pakai pembagian yang ditulis pengguna.
+    const blocks = text.split(/\n\s*\n/).map(s => s.trim()).filter(Boolean);
+    if (blocks.length === 3) return blocks;
+
+    // Kalau tidak, bagi kalimat atau baris menjadi tiga kelompok berurutan.
+    const parts = text.split(/\n+|(?<=[.!?])\s+/)
+      .map(s => s.trim()).filter(Boolean);
+    if (parts.length < 3) return null;
+
+    return [0, 1, 2].map(i =>
+      parts.slice(
+        Math.floor(i * parts.length / 3),
+        Math.floor((i + 1) * parts.length / 3)
+      ).join(' ')
+    );
+  }
+
+  function chooseSetting(text, fallback = 'desa') {
+    const places = /\b(danau|telaga|hutan|rimba|pepohonan|kota|gedung|apartemen|desa|kampung|sawah)\b/gi;
+    const matches = [...text.matchAll(places)];
+    const word = matches.at(-1)?.[0].toLowerCase();
+    if (!word) return fallback;
+    if (['danau', 'telaga'].includes(word)) return 'danau';
+    if (['hutan', 'rimba', 'pepohonan'].includes(word)) return 'hutan';
+    if (['kota', 'gedung', 'apartemen'].includes(word)) return 'kota';
+    return 'desa';
+  }
+
   async function generateStory() {
     if (running || !stillInStory()) return;
     const story = storyDraft.trim();
-    if (!story) return toast('Tulis uraian ceritanya dulu.');
+    if (!story) return toast('Tulis naskahnya dulu.');
 
-    if (!storyToken) {
-      storyToken = (window.prompt('Masukkan kode akses Studio Cerita:') || '').trim();
-      if (!storyToken) return;
-    }
+    const parts = splitStory(story);
+    if (!parts) return toast('Tulis minimal tiga kalimat atau tiga blok adegan.');
 
     if (scenes.some(s => s.image || s.voice || s.caption) &&
-        !window.confirm('Ganti isi tiga adegan dengan hasil cerita baru? Timeline tidak berubah.')) {
+        !window.confirm('Ganti draf 3 adegan? Gambar, rekaman, dan teks draf lama akan diganti. Timeline tidak berubah.')) {
       return;
     }
 
     running = true;
-    busy(true, 'Menyusun tiga adegan dari ceritamu…');
-
     try {
-      const response = await storyRequest('plan', {story});
-      const plan = await response.json();
+      busy(true, 'Membuat tiga ilustrasi dari naskah…');
       const next = [];
+      let setting = 'desa';
 
-      for (const [i, scene] of plan.scenes.entries()) {
-        if (!stillInStory()) throw new Error('Panel Cerita sudah ditutup.');
-        busy(true, `Membuat ilustrasi dan suara adegan ${i + 1} dari 3…`);
-        const image = await makeStoryIllustration(scene, i);
-        const speech = await storyRequest('voice', {text: scene.narration});
-        const blob = await speech.blob();
-        if (!blob.size) throw new Error(`Suara adegan ${i + 1} kosong.`);
-
-        next.push({
-          image,
-          voice: new File([blob], `Narator-Adegan-${i + 1}.mp3`, {type: 'audio/mpeg'}),
-          caption: scene.caption.slice(0, 180),
-          narration: scene.narration
-        });
+      for (const [i, narration] of parts.entries()) {
+        setting = chooseSetting(narration, setting);
+        const image = await makeStoryIllustration({
+          setting,
+          pose: i === 1 ? 'kanan' : 'kiri'
+        }, i);
+        next.push({ image, voice: null, caption: '', narration });
       }
 
       if (!stillInStory()) return;
-
-      // Ganti draf lama hanya setelah ketiga adegan berhasil dibuat.
       scenes.splice(0, scenes.length, ...next);
       renderPanel();
-      toast('Tiga adegan siap. Putar dulu untuk mengecek narasi.');
+      toast('Ilustrasi siap. Klik Rekam pada tiap adegan.');
     } catch (err) {
-      console.warn('Generator Studio Cerita:', err);
-      toast(err.message || 'Pembuatan cerita gagal.');
+      toast(err.message || 'Ilustrasi gagal dibuat.');
     } finally {
       busy(false);
       running = false;
     }
   }
-  
+
+  function stopNarration() {
+    if (mic?.state === 'recording') mic.stop();
+  }
+
+  async function recordNarration(i) {
+    if (running || !stillInStory() || !scenes[i]) return;
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+      return toast('Perekaman mikrofon tidak tersedia. Buka lewat HTTPS atau unggah audio.');
+    }
+
+    let stream;
+    let timer;
+    const recordBtn = document.getElementById(`storyRecord${i}`);
+    const stopBtn = document.getElementById(`storyStop${i}`);
+    running = true;
+    if (recordBtn) recordBtn.disabled = true;
+
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!stillInStory()) return;
+
+      const mimeType = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm']
+        .find(type => MediaRecorder.isTypeSupported(type));
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+      mic = recorder;
+
+      const blob = await new Promise((resolve, reject) => {
+        const chunks = [];
+        recorder.ondataavailable = e => {
+          if (e.data.size) chunks.push(e.data);
+        };
+        recorder.onerror = () => reject(new Error('Perekaman narasi gagal.'));
+        recorder.onstop = () => resolve(new Blob(chunks, {
+          type: chunks[0]?.type || recorder.mimeType
+        }));
+
+        recorder.start();
+        if (stopBtn) stopBtn.disabled = false;
+        toast('Sedang merekam… Klik Stop jika sudah selesai.');
+        // Sisakan sedikit ruang untuk batas 30 detik pada fungsi prepare().
+        timer = setTimeout(stopNarration, 29000);
+      });
+
+      if (!blob.size) throw new Error('Rekaman kosong. Coba rekam ulang.');
+      const ext = blob.type.includes('mp4') ? 'm4a'
+        : blob.type.includes('ogg') ? 'ogg' : 'webm';
+      scenes[i].voice = new File([blob], `Narator-Adegan-${i + 1}.${ext}`, {
+        type: blob.type
+      });
+      toast(`Rekaman adegan ${i + 1} tersimpan di draf.`);
+    } catch (err) {
+      toast(err.name === 'NotAllowedError'
+        ? 'Izinkan akses mikrofon di browser, lalu coba lagi.'
+        : err.message || 'Mikrofon tidak bisa digunakan.');
+    } finally {
+      clearTimeout(timer);
+      if (mic?.state === 'recording') stopNarration();
+      mic = null;
+      stream?.getTracks().forEach(track => track.stop());
+      running = false;
+      if (stillInStory()) renderPanel();
+    }
+  }
+
 
   function canvasFrame(canvas, image, caption) {
     const cx = canvas.getContext('2d');
@@ -424,6 +486,8 @@
   window.STUDIOCERITA = {
     draft(value) { if (!running) storyDraft = value.slice(0, 2500); },
     generate: generateStory,    
+    record: recordNarration,
+    stopRecord: stopNarration,    
     file(i, key, input) {
       const file = input.files?.[0];
       if (running || !file || !scenes[i] || !['image', 'voice'].includes(key)) return;
@@ -431,8 +495,7 @@
         input.value = '';
         return toast('Ukuran maksimal 20 MB per file.');
       }
-      scenes[i][key] = file;
-      if (key === 'voice') delete scenes[i].narration;      
+      scenes[i][key] = file;   
       renderPanel();
     },
     caption(i, text) {
@@ -451,15 +514,16 @@
     $('#panel').innerHTML = `
       <h3>Studio Cerita</h3>
       <div class="card">
-        <label for="storyDraft">Uraian cerita</label>
+        <label for="storyDraft">Naskah cerita</label>
         <textarea id="storyDraft" class="inp" rows="5" maxlength="2500"
           placeholder="Contoh: Ceritakan legenda Danau Toba. Mulai dari janji si pemuda, lalu tunjukkan akibat ketika ia melanggarnya."
           oninput="STUDIOCERITA.draft(this.value)">${esc(storyDraft)}</textarea>
         <button type="button" class="pri" onclick="STUDIOCERITA.generate()">
-          Buat dari cerita
+          Susun 3 ilustrasi
         </button>
-        <p class="muted">Membuat tiga ilustrasi dan suara narator sintetis.
-          Uraian dikirim ke layanan AI untuk diproses.</p>
+        <p class="muted">Tulis tiga blok naskah yang dipisahkan baris kosong
+          agar pembagian adegan sesuai keinginan Anda. Ilustrasi dibuat
+          di browser, lalu Anda bisa merekam narasi untuk tiap adegan.</p>
       </div>      
       <p class="muted">Tiga adegan vertikal. Gunakan gambar tegak agar tidak banyak terpotong.
         Unggahan hanya tersedia sampai halaman dimuat ulang.</p>
@@ -470,12 +534,20 @@
           <input id="storyImage${i}" class="inp" type="file" accept="image/*"
             onchange="STUDIOCERITA.file(${i}, 'image', this)">
           <p class="muted">${esc(scene.image?.name || 'Belum ada gambar')}</p>
+          <div>
+            <button id="storyRecord${i}" type="button"
+              onclick="STUDIOCERITA.record(${i})">
+              ${scene.voice ? 'Rekam ulang' : 'Rekam'}
+            </button>
+            <button id="storyStop${i}" type="button" disabled
+              onclick="STUDIOCERITA.stopRecord()">Stop</button>
+          </div>          
           <label for="storyVoice${i}">Rekaman narator</label>
           <input id="storyVoice${i}" class="inp" type="file" accept="audio/*,.mp3,.wav"
             onchange="STUDIOCERITA.file(${i}, 'voice', this)">
           <p class="muted">${esc(scene.voice?.name || 'Belum ada narasi')}</p>
           ${scene.narration
-            ? `<p class="muted"><b>Narasi AI:</b> ${esc(scene.narration)}</p>`
+            ? `<p class="muted"><b>Naskah untuk dibaca:</b> ${esc(scene.narration)}</p>`
             : ''}          
           <label for="storyCaption${i}">Teks layar (opsional)</label>
           <textarea id="storyCaption${i}" class="inp" maxlength="180" rows="2"
