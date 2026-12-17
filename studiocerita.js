@@ -6,6 +6,172 @@
   }));
 
   let running = false;
+  const STORY_API = 'https://studio-cerita-api.hizulwahyudin05.workers.dev';
+  let storyToken = '';
+  let storyDraft = '';
+
+  async function storyRequest(action, data) {
+    const res = await fetch(STORY_API, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${storyToken}`
+      },
+      body: JSON.stringify({action, ...data})
+    });
+
+    if (!res.ok) {
+      if (res.status === 401) storyToken = '';
+      const info = await res.json().catch(() => null);
+      throw new Error(info?.error || `Generator tidak tersedia (${res.status}).`);
+    }
+    return res;
+  }
+
+  async function makeStoryIllustration(scene, i) {
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const cx = canvas.getContext('2d');
+
+    const palettes = {
+      danau: ['#19384d', '#edb77b', '#284b46'],
+      hutan: ['#142e2a', '#a7b983', '#1c4034'],
+      desa:  ['#543a53', '#f3b97a', '#654735'],
+      kota:  ['#18243e', '#b98891', '#2f344e']
+    };
+    const [sky, glow, ground] = palettes[scene.setting] || palettes.desa;
+
+    function ellipse(x, y, rx, ry, color) {
+      cx.fillStyle = color;
+      cx.beginPath();
+      cx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+      cx.fill();
+    }
+
+    function polygon(points, color) {
+      cx.fillStyle = color;
+      cx.beginPath();
+      cx.moveTo(...points[0]);
+      for (const point of points.slice(1)) cx.lineTo(...point);
+      cx.closePath();
+      cx.fill();
+    }
+
+    const gradient = cx.createLinearGradient(0, 0, 0, H);
+    gradient.addColorStop(0, sky);
+    gradient.addColorStop(.65, glow);
+    gradient.addColorStop(1, ground);
+    cx.fillStyle = gradient;
+    cx.fillRect(0, 0, W, H);
+    ellipse(i === 1 ? 525 : 155, 315, 65, 65, '#ffe2a5');
+
+    polygon([[0,690], [152,402], [288,660], [509,378], [720,672],
+      [720,1280], [0,1280]], '#283d4b');
+    polygon([[0,725], [189,600], [361,715], [630,570], [720,660],
+      [720,1280], [0,1280]], ground);
+
+    if (scene.setting === 'danau') {
+      ellipse(365, 853, 428, 145, '#487c87');
+      for (let j = 0; j < 7; j++) {
+        ellipse(155 + j * 66, 790 + (j % 3) * 37, 43, 3, '#9fb9ab');
+      }
+    } else if (scene.setting === 'hutan') {
+      for (let j = 0; j < 9; j++) {
+        const x = 30 + j * 85;
+        const y = 760 + (j % 3) * 47;
+        polygon([[x - 57,y], [x,y - 212], [x + 57,y]], '#142c29');
+      }
+    } else {
+      for (let j = 0; j < 6; j++) {
+        const x = 25 + j * 119;
+        const h = scene.setting === 'kota' ? 145 + (j % 3) * 55 : 78;
+        const y = 790 - h;
+        cx.fillStyle = '#283044';
+        cx.fillRect(x, y, 84, h);
+        if (scene.setting !== 'kota') {
+          polygon([[x - 9,y], [x + 42,y - 43], [x + 93,y]], '#643f40');
+        }
+        cx.fillStyle = '#efb76f';
+        cx.fillRect(x + 18, y + 20, 13, 18);
+        cx.fillRect(x + 51, y + 20, 13, 18);
+      }
+    }
+
+    // Tokoh utama yang sama di semua adegan yang menampilkannya.
+    if (scene.pose === 'kiri' || scene.pose === 'kanan') {
+      const x = scene.pose === 'kiri' ? 220 : 505;
+      ellipse(x, 1010, 93, 16, 'rgba(0,0,0,.28)');
+      polygon([[x-43,880], [x+43,880], [x+37,1006], [x+6,1006],
+        [x,944], [x-8,1006], [x-39,1006]], '#202436');
+      polygon([[x-43,766], [x+43,766], [x+65,893], [x-65,893]], '#aa513d');
+      polygon([[x-27,765], [x+9,765], [x+45,891], [x+8,891]], '#e9af62');
+      ellipse(x, 726, 38, 45, '#34292e');
+      ellipse(x, 737, 30, 33, '#c48a65');
+      ellipse(x - 11, 735, 3, 4, '#2c2530');
+      ellipse(x + 11, 735, 3, 4, '#2c2530');
+      ellipse(x - 7, 708, 33, 16, '#34292e');
+    }
+
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    if (!blob) throw new Error(`Ilustrasi adegan ${i + 1} gagal dibuat.`);
+    return new File([blob], `Ilustrasi-Adegan-${i + 1}.png`, {type: 'image/png'});
+  }
+
+  async function generateStory() {
+    if (running || !stillInStory()) return;
+    const story = storyDraft.trim();
+    if (!story) return toast('Tulis uraian ceritanya dulu.');
+
+    if (!storyToken) {
+      storyToken = (window.prompt('Masukkan kode akses Studio Cerita:') || '').trim();
+      if (!storyToken) return;
+    }
+
+    if (scenes.some(s => s.image || s.voice || s.caption) &&
+        !window.confirm('Ganti isi tiga adegan dengan hasil cerita baru? Timeline tidak berubah.')) {
+      return;
+    }
+
+    running = true;
+    busy(true, 'Menyusun tiga adegan dari ceritamu…');
+
+    try {
+      const response = await storyRequest('plan', {story});
+      const plan = await response.json();
+      const next = [];
+
+      for (const [i, scene] of plan.scenes.entries()) {
+        if (!stillInStory()) throw new Error('Panel Cerita sudah ditutup.');
+        busy(true, `Membuat ilustrasi dan suara adegan ${i + 1} dari 3…`);
+        const image = await makeStoryIllustration(scene, i);
+        const speech = await storyRequest('voice', {text: scene.narration});
+        const blob = await speech.blob();
+        if (!blob.size) throw new Error(`Suara adegan ${i + 1} kosong.`);
+
+        next.push({
+          image,
+          voice: new File([blob], `Narator-Adegan-${i + 1}.mp3`, {type: 'audio/mpeg'}),
+          caption: scene.caption.slice(0, 180),
+          narration: scene.narration
+        });
+      }
+
+      if (!stillInStory()) return;
+
+      // Ganti draf lama hanya setelah ketiga adegan berhasil dibuat.
+      scenes.splice(0, scenes.length, ...next);
+      renderPanel();
+      toast('Tiga adegan siap. Putar dulu untuk mengecek narasi.');
+    } catch (err) {
+      console.warn('Generator Studio Cerita:', err);
+      toast(err.message || 'Pembuatan cerita gagal.');
+    } finally {
+      busy(false);
+      running = false;
+    }
+  }
+  
 
   function canvasFrame(canvas, image, caption) {
     const cx = canvas.getContext('2d');
@@ -256,6 +422,8 @@
   }
 
   window.STUDIOCERITA = {
+    draft(value) { if (!running) storyDraft = value.slice(0, 2500); },
+    generate: generateStory,    
     file(i, key, input) {
       const file = input.files?.[0];
       if (running || !file || !scenes[i] || !['image', 'voice'].includes(key)) return;
@@ -264,6 +432,7 @@
         return toast('Ukuran maksimal 20 MB per file.');
       }
       scenes[i][key] = file;
+      if (key === 'voice') delete scenes[i].narration;      
       renderPanel();
     },
     caption(i, text) {
@@ -281,6 +450,17 @@
 
     $('#panel').innerHTML = `
       <h3>Studio Cerita</h3>
+      <div class="card">
+        <label for="storyDraft">Uraian cerita</label>
+        <textarea id="storyDraft" class="inp" rows="5" maxlength="2500"
+          placeholder="Contoh: Ceritakan legenda Danau Toba. Mulai dari janji si pemuda, lalu tunjukkan akibat ketika ia melanggarnya."
+          oninput="STUDIOCERITA.draft(this.value)">${esc(storyDraft)}</textarea>
+        <button type="button" class="pri" onclick="STUDIOCERITA.generate()">
+          Buat dari cerita
+        </button>
+        <p class="muted">Membuat tiga ilustrasi dan suara narator sintetis.
+          Uraian dikirim ke layanan AI untuk diproses.</p>
+      </div>      
       <p class="muted">Tiga adegan vertikal. Gunakan gambar tegak agar tidak banyak terpotong.
         Unggahan hanya tersedia sampai halaman dimuat ulang.</p>
       ${scenes.map((scene, i) => `
@@ -294,6 +474,9 @@
           <input id="storyVoice${i}" class="inp" type="file" accept="audio/*,.mp3,.wav"
             onchange="STUDIOCERITA.file(${i}, 'voice', this)">
           <p class="muted">${esc(scene.voice?.name || 'Belum ada narasi')}</p>
+          ${scene.narration
+            ? `<p class="muted"><b>Narasi AI:</b> ${esc(scene.narration)}</p>`
+            : ''}          
           <label for="storyCaption${i}">Teks layar (opsional)</label>
           <textarea id="storyCaption${i}" class="inp" maxlength="180" rows="2"
             oninput="STUDIOCERITA.caption(${i}, this.value)">${esc(scene.caption)}</textarea>
