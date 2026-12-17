@@ -185,37 +185,42 @@
   
   let libraryBusy = false;
   
-  function build3dPlan(text) {
+    function build3dPlan(text) {
     const lines = text.split(/\r?\n/).map((text, i) => ({
       text: text.trim(), line: i + 1
     })).filter(x => x.text);
-  
+
     if (lines.length > 12) {
       throw new Error('Maksimal 12 baris dialog per klip.');
     }
-  
+
     let duration = 0;
     const segments = lines.map(({text, line}) => {
-      const match = /^(raka|dina)\s*:\s*(.+)$/i.exec(text);
-      if (!match || !match[2].trim()) {
-        throw new Error(`Baris ${line}: pakai format Raka: dialog atau Dina: dialog.`);
+      const match = /^(raka|dina)\s*(?:\[\s*([a-z]+)\s*\]\s*)?:\s*(.+)$/i.exec(text);
+      if (!match || !match[3].trim()) {
+        throw new Error(`Baris ${line}: pakai Raka: dialog atau Dina [sedang]: dialog.`);
       }
-  
-      const dialogue = match[2].trim();
+
+      const shot = match[2]?.toLowerCase() || 'auto';
+      if (!['auto', 'lebar', 'sedang', 'raka', 'dina'].includes(shot)) {
+        throw new Error(`Baris ${line}: kamera "${shot}" tidak dikenal. Pilih lebar, sedang, raka, atau dina.`);
+      }
+
+      const dialogue = match[3].trim();
       if (dialogue.length > 120) {
         throw new Error(`Baris ${line}: maksimal 120 karakter. Pecah dialog yang panjang.`);
       }
-  
+
       const speaker = match[1].toLowerCase();
       const start = duration;
       duration += Math.max(2.2, dialogue.split(/\s+/).length / 2.7 + 0.45);
-      return {speaker, dialogue, start, end: duration};
+      return {speaker, dialogue, shot, start, end: duration};
     });
-  
+
     if (duration > 60) {
       throw new Error('Durasi maksimal 60 detik per klip. Bagi naskah jadi dua klip.');
     }
-  
+
     return {segments, duration: duration || SECONDS};
   }
   
