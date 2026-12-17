@@ -182,5 +182,186 @@ pText = () => {
     <select class="inp" onchange="pushHistory();setText('style',this.value)">${Object.entries(STYLES).map(([k,v]) => `<option value="${k}" ${(t.style||'none')===k?'selected':''}>${v}</option>`).join('')}</select>
     <button onclick="styleAll()">Terapkan ke semua teks</button></div>` : '');
 };
+/* ===== 5. Preset Gaya Klien (video, lokal) ===== */
+const clientStyleKey5 = 'aistudio.clientStyles.v1';
+const subtitleStyleKeys5 = [
+  'font', 'size', 'color', 'x', 'y', 'bold', 'shadow', 'style'
+];
+let clientStyles5 = [];
+let selectedClientStyle5 = '';
+
+const own5 = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+
+try{
+  const stored = JSON.parse(localStorage.getItem(clientStyleKey5) || '[]');
+  if(Array.isArray(stored)){
+    clientStyles5 = stored.filter(p =>
+      p && typeof p.id === 'string' && typeof p.name === 'string' &&
+      p.adj && typeof p.adj === 'object' && own5(RATIOS, p.crop)
+    );
+  }
+}catch(e){
+  console.warn('Preset Gaya Klien tidak bisa dibaca:', e);
+}
+
+function writeClientStyles5(next){
+  try{
+    localStorage.setItem(clientStyleKey5, JSON.stringify(next));
+    clientStyles5 = next;
+    return true;
+  }catch(e){
+    console.warn('Preset Gaya Klien gagal disimpan:', e);
+    toast('Penyimpanan browser tidak tersedia atau penuh');
+    return false;
+  }
+}
+
+function copyClientColors5(source){
+  const result = {};
+  for(const key of Object.keys(DEF_ADJ)){
+    const value = source?.[key];
+    result[key] = Number.isFinite(value) ? value : DEF_ADJ[key];
+  }
+  return result;
+}
+
+function copyClientSubtitle5(source){
+  const result = {};
+  if(!source || typeof source !== 'object') return result;
+
+  for(const key of subtitleStyleKeys5){
+    if(!own5(source, key)) continue;
+    const value = source[key];
+    if(key === 'size' || key === 'x' || key === 'y'){
+      if(Number.isFinite(value)) result[key] = value;
+    }else if(key === 'bold' || key === 'shadow'){
+      if(typeof value === 'boolean') result[key] = value;
+    }else if(key === 'style'){
+      if(own5(STYLES, value)) result[key] = value;
+    }else if(typeof value === 'string'){
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
+function canEditClientStyle5(){
+  if(S.mode !== 'video' || !S.clips.length){
+    toast('Buka proyek video dengan minimal satu klip dulu');
+    return false;
+  }
+  if(S.playing || scanning || recording || videoExportPending){
+    toast('Tunggu pemutaran atau proses video selesai');
+    return false;
+  }
+  return true;
+}
+
+window.clientStyleSelect5 = id => {
+  selectedClientStyle5 = clientStyles5.some(p => p.id === id) ? id : '';
+};
+
+window.clientStyleSave5 = () => {
+  if(!canEditClientStyle5()) return;
+
+  const name = (document.getElementById('clientStyleName5')?.value || '').trim();
+  if(!name) return toast('Isi nama gaya klien dulu');
+
+  const e = E();
+  const selected = e.texts[e.selText];
+  const reference = selected?.t0 != null
+    ? selected
+    : e.texts.find(t => t.t0 != null);
+
+  const existing = clientStyles5.find(p => p.name.toLowerCase() === name.toLowerCase());
+  if(existing && !confirm(`Ganti preset "${existing.name}" dengan gaya saat ini?`)) return;
+
+  const preset = {
+    id: existing?.id || newKey(),
+    name,
+    adj: copyClientColors5(e.adj),
+    crop: own5(RATIOS, e.crop) ? e.crop : 'free',
+    subtitle: reference
+      ? copyClientSubtitle5({...reference, style:reference.style || 'none'})
+      : null
+  };
+
+  const next = existing
+    ? clientStyles5.map(p => p.id === existing.id ? preset : p)
+    : [...clientStyles5, preset];
+
+  if(!writeClientStyles5(next)) return;
+  selectedClientStyle5 = preset.id;
+  renderPanel();
+  toast(reference ? 'Gaya klien disimpan' : 'Warna dan rasio disimpan tanpa gaya subtitle');
+};
+
+window.clientStyleApply5 = () => {
+  if(!canEditClientStyle5()) return;
+
+  const preset = clientStyles5.find(p => p.id === selectedClientStyle5);
+  if(!preset) return toast('Pilih gaya klien dulu');
+
+  const e = E();
+  const subtitle = copyClientSubtitle5(preset.subtitle);
+  let count = 0;
+
+  pushHistory();
+  e.adj = {...e.adj, ...copyClientColors5(preset.adj)};
+  e.crop = preset.crop;
+  if(Object.keys(subtitle).length){
+    for(const t of e.texts){
+      if(t.t0 == null) continue;
+      Object.assign(t, subtitle);
+      count++;
+    }
+  }
+
+  render();
+  renderPanel();
+  toast(count
+    ? `Gaya diterapkan ke video dan ${count} teks bertempo`
+    : 'Warna dan rasio diterapkan; tidak ada teks bertempo yang diubah');
+};
+
+window.clientStyleDelete5 = () => {
+  const preset = clientStyles5.find(p => p.id === selectedClientStyle5);
+  if(!preset) return toast('Pilih gaya klien dulu');
+  if(!confirm(`Hapus preset "${preset.name}" dari browser ini?`)) return;
+
+  if(!writeClientStyles5(clientStyles5.filter(p => p.id !== preset.id))) return;
+  selectedClientStyle5 = '';
+  renderPanel();
+  toast('Preset dihapus; proyek tidak berubah');
+};
+
+const projectBeforeClientStyle5 = pProject;
+pProject = () => {
+  const base = projectBeforeClientStyle5();
+  if(S.mode !== 'video') return base;
+
+  const options = clientStyles5.map(p =>
+    `<option value="${esc(p.id)}" ${p.id === selectedClientStyle5 ? 'selected' : ''}>${esc(p.name)}</option>`
+  ).join('');
+
+  return base + `<h3>Gaya Klien</h3><div class="card">
+    <label for="clientStyleName5">Nama gaya baru</label>
+    <input id="clientStyleName5" class="inp" maxlength="60"
+      placeholder="Contoh: Kopi Senja — Promo Reels">
+    <button type="button" class="pri" onclick="clientStyleSave5()">Simpan gaya</button>
+    <p class="muted">Warna dan rasio diambil dari proyek ini. Gaya subtitle diambil dari teks bertempo yang dipilih, atau dari teks bertempo pertama.</p>
+
+    <label for="clientStyleList5">Preset tersimpan</label>
+    <select id="clientStyleList5" class="inp" onchange="clientStyleSelect5(this.value)">
+      <option value="">${clientStyles5.length ? 'Pilih gaya klien…' : 'Belum ada gaya tersimpan'}</option>
+      ${options}
+    </select>
+    <button type="button" onclick="clientStyleApply5()">Terapkan gaya</button>
+    <button type="button" onclick="clientStyleDelete5()">Hapus gaya</button>
+    <p class="muted">Terapkan menyalin tampilan ke teks bertempo yang sudah ada, tanpa mengganti isi, durasi, atau animasinya. Preset tersimpan di browser ini.</p>
+  </div>`;
+};
+
 setMode(S.mode);
 })();
+
