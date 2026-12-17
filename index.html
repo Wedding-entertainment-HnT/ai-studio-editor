@@ -1424,6 +1424,91 @@ setMode('photo'); loop();
 <script src="tema.js"></script> 
 <script src="mewah.js"></script> 
 <script src="fase9.js"></script> 
-<script src="studio3d.js"></script>  
+<script src="studio3d.js"></script> 
+<style>
+  #safeZoneGuide {
+    position: absolute;
+    z-index: 1;
+    pointer-events: none;
+    border: 1px dashed #ffe29a;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, .65);
+  }
+
+  #safeZoneGuide[hidden] { display: none; }
+
+  #safeZoneBtn[aria-pressed="true"] {
+    border-color: var(--acc);
+    color: var(--acc);
+  }
+</style>
+
+<script>
+(() => {
+  const wrap = document.getElementById('stageWrap');
+  const canvas = document.getElementById('stage');
+  const controls = document.querySelector('#timeline .tl-ctrl');
+  const videoTab = document.getElementById('tabVideo');
+  if(!wrap || !canvas || !controls || !videoTab) return;
+
+  const guide = document.createElement('div');
+  guide.id = 'safeZoneGuide';
+  guide.hidden = true;
+  guide.setAttribute('aria-hidden', 'true');
+  wrap.appendChild(guide);
+
+  const button = document.createElement('button');
+  button.id = 'safeZoneBtn';
+  button.type = 'button';
+  button.textContent = 'Zona aman';
+  button.title = 'Tampilkan panduan posisi subtitle di pratinjau';
+  button.setAttribute('aria-pressed', 'false');
+  controls.appendChild(button);
+
+  let enabled = false;
+  let frame = 0;
+
+  function updateGuide(){
+    frame = 0;
+    const bounds = canvas.getBoundingClientRect();
+    guide.hidden = !enabled || S.mode !== 'video' ||
+      !S.clips.length || bounds.width <= 0 || bounds.height <= 0;
+    if(guide.hidden) return;
+
+    const parent = wrap.getBoundingClientRect();
+    const x = bounds.left - parent.left - wrap.clientLeft;
+    const y = bounds.top - parent.top - wrap.clientTop;
+
+    // Sisakan 8% di kiri/kanan, 10% di atas, dan 20% di bawah.
+    guide.style.left = `${x + bounds.width * .08}px`;
+    guide.style.top = `${y + bounds.height * .10}px`;
+    guide.style.width = `${bounds.width * .84}px`;
+    guide.style.height = `${bounds.height * .70}px`;
+  }
+
+  function queueGuideUpdate(){
+    if(!frame) frame = requestAnimationFrame(updateGuide);
+  }
+
+  button.addEventListener('click', () => {
+    enabled = !enabled;
+    button.setAttribute('aria-pressed', String(enabled));
+    queueGuideUpdate();
+  });
+
+  if(typeof ResizeObserver === 'function'){
+    const observer = new ResizeObserver(queueGuideUpdate);
+    observer.observe(wrap);
+    observer.observe(canvas);
+  }
+
+  const modeObserver = new MutationObserver(queueGuideUpdate);
+  modeObserver.observe(videoTab, {
+    attributes: true,
+    attributeFilter: ['class']
+  });
+
+  window.addEventListener('resize', queueGuideUpdate);
+})();
+</script>
 </body>
 </html>
