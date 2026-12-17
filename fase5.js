@@ -334,7 +334,99 @@ window.clientStyleDelete5 = () => {
   renderPanel();
   toast('Preset dihapus; proyek tidak berubah');
 };
+/* ===== 5a. Cadangan dan impor Gaya Klien ===== */
+window.clientStyleBackup5 = () => {
+  if(!clientStyles5.length) return toast('Belum ada gaya klien untuk dicadangkan');
 
+  const backup = {
+    format: 'aistudio-client-styles',
+    version: 1,
+    presets: clientStyles5.map(p => ({
+      name: p.name,
+      crop: p.crop,
+      adj: copyClientColors5(p.adj),
+      subtitle: p.subtitle ? copyClientSubtitle5(p.subtitle) : null
+    }))
+  };
+
+  try{
+    const blob = new Blob([JSON.stringify(backup, null, 2)], {
+      type: 'application/json'
+    });
+    download(blob, 'gaya-klien-ai-studio.json');
+    toast(`Cadangan dibuat: ${backup.presets.length} preset`);
+  }catch(e){
+    console.warn('Cadangan Gaya Klien gagal:', e);
+    toast('Cadangan gagal dibuat');
+  }
+};
+
+window.clientStyleImport5 = async input => {
+  const file = input.files?.[0];
+  input.value = '';
+  if(!file) return;
+  if(file.size > 1024 * 1024) return toast('File cadangan melebihi batas 1 MB');
+
+  try{
+    const data = JSON.parse(await file.text());
+    if(data?.format !== 'aistudio-client-styles' ||
+       data.version !== 1 || !Array.isArray(data.presets)){
+      return toast('Pilih file cadangan Gaya Klien versi 1, bukan JSON proyek');
+    }
+
+    const names = new Set(clientStyles5.map(p => p.name.trim().toLowerCase()));
+    const added = [];
+    let duplicates = 0;
+    let invalid = 0;
+
+    for(const p of data.presets){
+      const name = typeof p?.name === 'string' ? p.name.trim() : '';
+      if(!name || name.length > 60 ||
+         typeof p.crop !== 'string' || !own5(RATIOS, p.crop) ||
+         !p.adj || typeof p.adj !== 'object' || Array.isArray(p.adj) ||
+         !Object.keys(DEF_ADJ).every(key => Number.isFinite(p.adj[key]))){
+        invalid++;
+        continue;
+      }
+
+      const key = name.toLowerCase();
+      if(names.has(key)){
+        duplicates++;
+        continue;
+      }
+
+      const subtitle = copyClientSubtitle5(p.subtitle);
+      // Abaikan properti tampilan yang tidak sesuai dengan editor.
+      if(!FONTS.includes(subtitle.font)) delete subtitle.font;
+      if(!/^#[0-9a-f]{6}$/i.test(subtitle.color || '')) delete subtitle.color;
+      for(const pos of ['x', 'y']){
+        if(subtitle[pos] < 0 || subtitle[pos] > 100) delete subtitle[pos];
+      }
+      if(subtitle.size <= 0 || subtitle.size > 100) delete subtitle.size;
+
+      added.push({
+        id: newKey(),
+        name,
+        crop: p.crop,
+        adj: copyClientColors5(p.adj),
+        subtitle: Object.keys(subtitle).length ? subtitle : null
+      });
+      names.add(key);
+    }
+
+    if(added.length){
+      if(!writeClientStyles5([...clientStyles5, ...added])) return;
+      selectedClientStyle5 = added[0].id;
+      if(S.mode === 'video' && S.tool === 'project') renderPanel();
+    }
+
+    toast(`Impor: ${added.length} ditambahkan, ${duplicates} nama sama, ${invalid} tidak valid`);
+  }catch(e){
+    console.warn('Impor Gaya Klien gagal:', e);
+    toast('Impor gagal: file tidak bisa dibaca sebagai cadangan Gaya Klien');
+  }
+};
+  
 const projectBeforeClientStyle5 = pProject;
 pProject = () => {
   const base = projectBeforeClientStyle5();
@@ -358,6 +450,18 @@ pProject = () => {
     </select>
     <button type="button" onclick="clientStyleApply5()">Terapkan gaya</button>
     <button type="button" onclick="clientStyleDelete5()">Hapus gaya</button>
+
+    <details>
+      <summary>Cadangkan / pindahkan preset</summary>
+      <button type="button" onclick="clientStyleBackup5()">Unduh cadangan</button>
+      <button type="button" onclick="document.getElementById('clientStyleImportFile5').click()">
+        Impor cadangan
+      </button>
+      <input id="clientStyleImportFile5" type="file"
+        accept=".json,application/json" hidden onchange="clientStyleImport5(this)">
+      <p class="muted">File hanya berisi preset, bukan klip, audio, atau isi subtitle.
+        Nama yang sudah ada tidak ditimpa.</p>
+    </details>    
     <p class="muted">Terapkan menyalin tampilan ke teks bertempo yang sudah ada, tanpa mengganti isi, durasi, atau animasinya. Preset tersimpan di browser ini.</p>
   </div>`;
 };
