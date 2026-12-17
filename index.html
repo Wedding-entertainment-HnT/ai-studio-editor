@@ -978,28 +978,161 @@ $('#tl').addEventListener('pointerdown', e => {
 });
 $('#tl').addEventListener('pointermove', e => scrub && seekT(tlTime(e)));
 $('#tl').addEventListener('pointerup', () => scrub = false);
-async function exportVideo(){
-  if(!S.clips.length) return toast('Tambahkan klip dulu');
-  if(!window.MediaRecorder) return toast('Browser tidak mendukung export video');
-  ensureAudio(); await audioCtx.resume();
-  pause(); S.T = 0; syncMedia();
-  await Promise.all(S.clips.filter(isVid).map(c => c.el.seeking ? new Promise(r => c.el.addEventListener('seeked', r, {once:true})) : 0));
-  render();
-  const stream = new MediaStream([...stage.captureStream(30).getVideoTracks(), ...audioDest.stream.getAudioTracks()]);
-  const mime = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2','video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm'].find(m=>MediaRecorder.isTypeSupported(m)) || '';
-  const rec = new MediaRecorder(stream, mime ? {mimeType:mime, videoBitsPerSecond:10e6} : {videoBitsPerSecond:10e6});
-  const chunks = [];
-  rec.ondataavailable = e => e.data.size && chunks.push(e.data);
-  rec.onstop = () => {
-    const type = rec.mimeType || 'video/webm';
-    download(new Blob(chunks,{type}), 'video-edit.' + (type.includes('mp4') ? 'mp4' : 'webm'));
-    recording = null; busy(false); toast('Export selesai');
-  };
-  recording = rec; rec.start(250);
-  busy(true, `Merekam export (real-time, ±${fmt(total())}). Jangan pindah tab.`, true);
-  togglePlay();
+let videoExportPending = false;
+
+function videoExportMimeCandidate(){
+  const MR = window.MediaRecorder;
+  if(!MR || typeof MR.isTypeSupported !== 'function') return '';
+
+  return [
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm'
+  ].find(type => MR.isTypeSupported(type)) || '';
 }
-function stopRecord(){ if(recording && recording.state==='recording'){ pause(); recording.stop(); } }
+
+function videoExportFormat(type){
+  const base = (type || '').split(';')[0].trim().toLowerCase();
+  if(base === 'video/mp4') return {ext:'mp4', label:'MP4'};
+  if(base === 'video/webm') return {ext:'webm', label:'WebM'};
+  return null;
+}
+
+function waitVideoExportSeek(el){
+  if(!el.seeking) return Promise.resolve();
+
+  return new Promise((resolve, reject) => {
+    let timer;
+    const clean = () => {
+      clearTimeout(timer);
+      el.removeEventListener('seeked', done);
+      el.removeEventListener('error', fail);
+    };
+    const done = () => { clean(); resolve(); };
+    const fail = () => {
+      clean();
+      reject(new Error('Klip belum siap di awal timeline. Coba putar klip lalu ekspor lagi.'));
+    };
+
+    el.addEventListener('seeked', done);
+    el.addEventListener('error', fail);
+    timer = setTimeout(fail, 5000);
+  });
+}
+
+async function exportVideo(){
+  if(videoExportPending || recording) return;
+  if(!S.clips.length) return toast('Tambahkan klip dulu');
+  if(!window.MediaRecorder || typeof stage.captureStream !== 'function'){
+    return toast('Browser ini tidak mendukung ekspor video');
+  }
+
+  videoExportPending = true;
+  let rec = null;
+  let canvasStream = null;
+  let finished = false;
+  const chunks = [];
+
+  const finish = () => {
+    if(finished) return false;
+    finished = true;
+
+    if(rec){
+      rec.ondataavailable = rec.onerror = rec.onstop = null;
+      if(rec.state !== 'inactive'){
+        try{ rec.stop(); }catch(e){ console.warn(e); }
+      }
+    }
+
+    // Hentikan hanya stream kanvas milik ekspor.
+    // Track audioDest dipakai ulang untuk ekspor berikutnya.
+    if(canvasStream) canvasStream.getVideoTracks().forEach(track => track.stop());
+
+    if(recording === rec) recording = null;
+    videoExportPending = false;
+
+    try{ pause(); }
+    finally{ busy(false); }
+    return true;
+  };
+
+  const fail = err => {
+    if(!finish()) return;
+    console.warn('Ekspor video gagal:', err);
+    toast('Ekspor gagal: ' + (err?.message || 'perekam tidak dapat menyelesaikan video'));
+  };
+
+  try{
+    busy(true, 'Menyiapkan ekspor...');
+    ensureAudio();
+    await audioCtx.resume();
+
+    pause();
+    S.T = 0;
+    syncMedia();
+    await Promise.all(S.clips.filter(isVid).map(c => waitVideoExportSeek(c.el)));
+    render();
+
+    const targetFps = window.getVideoExportTargetFps?.() ?? 30;
+    canvasStream = stage.captureStream(targetFps);
+    const videoTracks = canvasStream.getVideoTracks();
+    const audioTracks = audioDest.stream.getAudioTracks();
+
+    if(!videoTracks.length) throw new Error('Track video tidak tersedia');
+    if(!audioTracks.some(track => track.readyState === 'live')){
+      throw new Error('Track audio tidak tersedia. Muat ulang editor lalu coba lagi.');
+    }
+
+    const stream = new MediaStream([...videoTracks, ...audioTracks]);
+    const candidate = videoExportMimeCandidate();
+    const options = {videoBitsPerSecond:10e6};
+    if(candidate) options.mimeType = candidate;
+
+    rec = new MediaRecorder(stream, options);
+    rec.ondataavailable = e => {
+      if(e.data?.size) chunks.push(e.data);
+    };
+    rec.onerror = e => fail(e.error || new Error('Perekam video berhenti karena kesalahan'));
+    rec.onstop = () => {
+      try{
+        if(!chunks.length) throw new Error('Hasil rekaman kosong. Tidak ada file yang diunduh.');
+
+        // Utamakan tipe data hasil rekaman; jangan menebak dari kandidat.
+        const dataType = chunks.find(c => videoExportFormat(c.type))?.type;
+        const type = dataType || rec.mimeType;
+        const format = videoExportFormat(type);
+        if(!format){
+          throw new Error('Browser tidak melaporkan format MP4 atau WebM yang dikenali.');
+        }
+
+        const blob = new Blob(chunks, {type});
+        if(!blob.size) throw new Error('Hasil rekaman kosong. Tidak ada file yang diunduh.');
+
+        download(blob, 'video-edit.' + format.ext);
+        if(finish()) toast(`Ekspor selesai: ${format.label} (.${format.ext})`);
+      }catch(e){ fail(e); }
+    };
+
+    const candidateLabel = videoExportFormat(candidate)?.label || 'Otomatis';
+    recording = rec;
+    rec.start(250);
+    busy(true,
+      `Merekam ${stage.width} × ${stage.height} · target ${targetFps} FPS · kandidat ${candidateLabel} (±${fmt(total())}). Jangan pindah tab.`,
+      true
+    );
+    togglePlay();
+  }catch(e){
+    fail(e);
+  }
+}
+
+function stopRecord(){
+  if(recording && recording.state === 'recording'){
+    pause();
+    recording.stop();
+  }
+}
 function newVideo(url){
   return new Promise((res, rej) => {
     const el = document.createElement('video');
