@@ -407,10 +407,27 @@ function pText(){
   }
   return h;
 }
-function addText(){
-  pushHistory(); const e = E(), t = {text:'Teks Baru',font:'Arial',color:'#ffffff',size:8,x:50,y:85,bold:true,shadow:true};
-  if(S.mode==='video'){ const tot = total(); t.t0 = +Math.min(S.T, Math.max(0,tot-0.5)).toFixed(1); t.t1 = +Math.min(tot, t.t0+3).toFixed(1); t.anim = 'fade'; }
-  e.texts.push(t); e.selText = e.texts.length-1; renderPanel(); render();
+function addText(useClientDefault = true){
+  pushHistory();
+  const e = E();
+  const t = {
+    text:'Teks Baru', font:'Arial', color:'#ffffff',
+    size:8, x:50, y:85, bold:true, shadow:true
+  };
+
+  if(S.mode === 'video'){
+    const tot = total();
+    t.t0 = +Math.min(S.T, Math.max(0, tot - 0.5)).toFixed(1);
+    t.t1 = +Math.min(tot, t.t0 + 3).toFixed(1);
+    t.anim = 'fade';
+
+    if(useClientDefault) window.applyClientSubtitleDefault5?.(t);
+  }
+
+  e.texts.push(t);
+  e.selText = e.texts.length - 1;
+  renderPanel();
+  render();
 }
 function delText(i){ pushHistory(); const e=E(); e.texts.splice(i,1); e.selText=Math.min(e.selText,e.texts.length-1); renderPanel(); render(); }
 function setText(k,v){
@@ -819,7 +836,14 @@ async function autoSubtitle(){
     const l = layout()[i]; pushHistory(); let n = 0;
     segs.forEach(s => {
       const t0 = l.start + (+s.start)/c.speed, t1 = Math.min(l.end, l.start + (+s.end)/c.speed); if(!s.text || !(t1>t0)) return;
-      E().texts.push({text:String(s.text),font:'Arial',color:'#ffffff',size:5,x:50,y:88,bold:true,shadow:true,t0:+t0.toFixed(1),t1:+t1.toFixed(1),anim:'fade'}); n++;
+      const subtitle = {
+        text:String(s.text), font:'Arial', color:'#ffffff',
+        size:5, x:50, y:88, bold:true, shadow:true,
+        t0:+t0.toFixed(1), t1:+t1.toFixed(1), anim:'fade'
+      };
+      window.applyClientSubtitleDefault5?.(subtitle);
+      E().texts.push(subtitle);
+      n++;      
     });
     E().selText = E().texts.length-1; render(); toast(n ? `${n} subtitle ditambahkan (lihat menu Teks)` : 'Tidak ada ucapan terdeteksi');
   }catch(e){ console.error(e); toast('Subtitle gagal: ' + (e.message||e)); }
@@ -848,7 +872,7 @@ function pSticker(){
     + `</div><p class="muted" style="margin-top:10px">Stiker masuk ke menu Teks: geser di kanvas untuk memindahkan, atur ukuran di slider. Di mode video, atur waktu tampilnya.</p>`;
 }
 function addSticker(s){
-  addText(); const t = E().texts[E().selText];
+  addText(false); const t = E().texts[E().selText];
   t.text = s; t.size = 14; t.x = 50; t.y = 50; t.shadow = false;
   setTool('text'); render(); toast('Stiker ditambahkan');
 }
