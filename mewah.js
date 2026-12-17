@@ -27,7 +27,42 @@ input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;bac
 #empty{border:1px solid var(--line)}#empty.drag{border-color:var(--acc)}
 #empty svg{width:56px;height:56px;fill:none;stroke:var(--acc);stroke-width:1}
 #empty .judul{font-size:30px;font-weight:700;color:var(--text)}
-@media(max-width:820px){#app{grid-template-rows:60px minmax(0,1fr) 36dvh auto auto}header{padding:0 10px}.logo{font-size:20px}#stageWrap{padding:10px}#empty svg{display:none}#empty .judul{font-size:22px}}`;
+@media (max-width: 820px) {
+  #app {
+    height: 100vh;
+    height: 100dvh;
+
+    /* Header, pratinjau, penyesuaian, timeline, menu alat. */
+    grid-template-rows: 60px minmax(0, 1fr) clamp(80px, 17vh, 130px) auto auto;
+    grid-template-rows: 60px minmax(0, 1fr) clamp(80px, 17dvh, 130px) auto auto;
+  }
+
+  #app > header { padding: 0 10px; }
+  .logo { font-size: 20px; }
+
+  #app > #stageWrap {
+    min-width: 0;
+    min-height: 0;
+    padding: 4px;
+  }
+
+  #app > #panel {
+    min-height: 0;
+    padding: 10px 12px;
+    overflow-y: auto;
+  }
+
+  #panel h3 {
+    margin-bottom: 6px;
+    padding-bottom: 4px;
+    font-size: 18px;
+  }
+
+  #panel .row { margin-bottom: 10px; }
+
+  #empty svg { display: none; }
+  #empty .judul { font-size: 22px; }
+}`;
 const kosong = $('#empty');
 kosong.querySelector('.big').outerHTML = `<svg viewBox="0 0 24 24"><path d="M3 3h18v18H3zM6 6h12v12H6zM6 16l4-4 3 3 2-2 3 3"/></svg><div class="judul">Mulai karya Anda</div>`;
 kosong.insertAdjacentHTML('beforeend', `<button class="pri" onclick="$('#file').click()">Pilih foto atau video</button>`);
