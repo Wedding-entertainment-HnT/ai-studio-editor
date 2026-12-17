@@ -119,6 +119,70 @@
   }
   const WIDTH = 960, HEIGHT = 540, FPS = 30, SECONDS = 6;
   let script3d = '';
+  const audio3dFiles = new Map();
+  
+  function dialog3dKey(segment, i) {
+    return JSON.stringify([i, segment.speaker, segment.dialogue]);
+  }
+  
+  function render3dAudioSlots() {
+    const host = $('#studio3dAudioSlots');
+    if (!host) return;
+  
+    let segments;
+    try {
+      segments = build3dPlan(script3d).segments;
+    } catch (e) {
+      host.textContent = e.message;
+      return;
+    }
+  
+    host.innerHTML = segments.map((segment, i) => {
+      const file = audio3dFiles.get(dialog3dKey(segment, i));
+      const name = segment.speaker === 'raka' ? 'Raka' : 'Dina';
+  
+      return `<div class="row">
+        <label for="studio3dAudio-${i}">${i + 1}. ${name}</label>
+        <p class="muted">${esc(segment.dialogue)}</p>
+        <input id="studio3dAudio-${i}" class="inp" type="file" accept="audio/*"
+          onchange="STUDIO3D.audio(${i}, this)">
+        <p class="muted">${file ? esc(file.name) : 'Tanpa suara'}</p>
+        ${file ? `<button onclick="STUDIO3D.removeAudio(${i})">Hapus audio</button>` : ''}
+      </div>`;
+    }).join('');
+  }
+  
+  async function prepare3dAudio(plan, context) {
+    const segments = [];
+    let duration = 0;
+  
+    for (const [i, segment] of plan.segments.entries()) {
+      const file = audio3dFiles.get(dialog3dKey(segment, i));
+      let buffer = null;
+  
+      if (file) {
+        try {
+          buffer = await context.decodeAudioData(await file.arrayBuffer());
+        } catch {
+          throw new Error(`Audio baris ${i + 1} tidak bisa dibaca. Coba MP3 atau WAV.`);
+        }
+      }
+  
+      const length = buffer
+        ? Math.max(0.8, buffer.duration + 0.25)
+        : segment.end - segment.start;
+  
+      segments.push({...segment, start: duration, end: duration + length, buffer});
+      duration += length;
+  
+      if (duration > 60) {
+        throw new Error('Total durasi dengan audio melebihi 60 detik. Bagi menjadi dua klip.');
+      }
+    }
+  
+    return {segments, duration: duration || plan.duration};
+  }
+  
   let libraryBusy = false;
   
   function build3dPlan(text) {
@@ -210,6 +274,7 @@
       assets3d.dina = saved.dina || null;
       assets3d.preset = Object.hasOwn(SETS3D, saved.preset) ? saved.preset : 'pagi';
       script3d = typeof saved.script === 'string' ? saved.script : '';
+      audio3dFiles.clear();
       renderPanel();
       toast('Pustaka Studio 3D dimuat. Timeline tidak berubah.');
     } catch (e) {
@@ -490,7 +555,7 @@
     }
   }
 
-  async function recordStage(stage) {
+  async function recordStage(stage, audioContext, plan) {
     const canvas = stage?.canvas;
   
     if (!canvas || typeof stage.frame !== 'function') {
@@ -503,8 +568,10 @@
       throw new Error('Browser belum mendukung rekam Canvas. Coba Chrome atau Edge desktop.');
     }
 
-    const mimeType = ['video/webm;codecs=vp8', 'video/webm;codecs=vp9', 'video/webm']
-      .find(type => MediaRecorder.isTypeSupported(type));
+    const mimeType = (audioContext
+      ? ['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus', 'video/webm']
+      : ['video/webm;codecs=vp8', 'video/webm;codecs=vp9', 'video/webm']
+    ).find(type => MediaRecorder.isTypeSupported(type));
     if (!mimeType) throw new Error('Rekaman WebM tidak didukung di browser ini.');
 
     stage.frame(0);
@@ -512,6 +579,10 @@
     let raf = 0, timeout = 0, recorder;
 
     try {
+      const destination = audioContext?.createMediaStreamDestination();
+      if (destination) {
+        destination.stream.getAudioTracks().forEach(track => stream.addTrack(track));
+      }
       recorder = new MediaRecorder(stream, { mimeType });
       return await new Promise((resolve, reject) => {
         const chunks = [];
@@ -526,6 +597,17 @@
 
         recorder.start();
         const start = performance.now();
+        if (destination) {
+          const audioStart = audioContext.currentTime;
+        
+          for (const segment of plan.segments) {
+            if (!segment.buffer) continue;
+            const source = audioContext.createBufferSource();
+            source.buffer = segment.buffer;
+            source.connect(destination);
+            source.start(audioStart + segment.start);
+          }
+        }
         timeout = setTimeout(() => reject(new Error(
           'Render terlalu lama. Biarkan tab editor tetap terlihat saat merekam.'
         )), (stage.duration + 8) * 1000);
@@ -556,14 +638,30 @@
     stopPreview();
     pause();
     busy(true, 'Merender adegan 3D… Biarkan tab ini tetap terbuka.');
-    let stage;
-
+    let stage, audioContext;
+    
     try {
+      const scriptPlan = build3dPlan(script3d);
+      const hasAudio = scriptPlan.segments.some((segment, i) =>
+        audio3dFiles.has(dialog3dKey(segment, i))
+      );
+    
+      if (hasAudio) {
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContextClass) throw new Error('Browser belum mendukung audio lokal.');
+        audioContext = new AudioContextClass();
+        await audioContext.resume();
+      }
+    
+      const plan = hasAudio
+        ? await prepare3dAudio(scriptPlan, audioContext)
+        : scriptPlan;
+    
       const T = await loadThree();
-      const plan = build3dPlan(script3d);
       stage = await makeStage(T, {...assets3d}, plan);
-      const file = await recordStage(stage);
+      const file = await recordStage(stage, audioContext, plan);
       const clip = await makeVideoClip(file);
+
 
       if (S.mode !== 'video') {
         clip.el.remove();
@@ -579,7 +677,7 @@
           )
         : 0;
 
-      clip.mute = true;
+      clip.mute = !hasAudio;
       clip.tr = { type: 'none', dur: 0 };
       pushHistory();
       S.clips.push(clip);
@@ -594,6 +692,7 @@
       toast('Studio 3D gagal: ' + e.message);
     } finally {
       stage?.dispose();
+      if (audioContext) audioContext.close().catch(console.warn);
       working = false;
       busy(false);
     }
@@ -604,8 +703,35 @@
     stop: stopPreview,
     add: addToTimeline,
     script(value) {
-      if (!working) script3d = value;
+      if (working) return;
+      script3d = value;
+      render3dAudioSlots();
     },
+    
+    audio(i, input) {
+      if (working) return;
+      const file = input.files?.[0];
+      if (!file) return;
+    
+      if (file.size > 10 * 1024 * 1024) {
+        input.value = '';
+        return toast('Audio maksimal 10 MB per baris.');
+      }
+    
+      const segment = build3dPlan(script3d).segments[i];
+      if (!segment) return;
+      audio3dFiles.set(dialog3dKey(segment, i), file);
+      render3dAudioSlots();
+    },
+    
+    removeAudio(i) {
+      if (working) return;
+      const segment = build3dPlan(script3d).segments[i];
+      if (!segment) return;
+      audio3dFiles.delete(dialog3dKey(segment, i));
+      render3dAudioSlots();
+    },
+
     saveLibrary: save3dLibrary,
     loadLibrary: load3dLibrary,
     
@@ -693,6 +819,12 @@
           <textarea id="studio3dScript" class="inp" rows="5" maxlength="2000"
             placeholder="Raka: Barang sudah siap?&#10;Dina: Sudah. Tinggal cek surat jalan."
             oninput="STUDIO3D.script(this.value)">${esc(script3d)}</textarea>
+            <details>
+              <summary>Audio per baris dialog</summary>
+              <p class="muted">Unggah MP3 atau WAV. Suara ikut klip saat dirender,
+                tetapi tidak disimpan ke Pustaka.</p>
+              <div id="studio3dAudioSlots"></div>
+            </details>
           <p class="muted">
             Tulis satu pembicara per baris. Kosongkan untuk demo 6 detik.
             Kalau ada naskah, subtitle ikut masuk ke klip. Klip masih tanpa suara.
@@ -712,7 +844,7 @@
         <p class="muted">960 × 540 · tanpa API key. Three.js dimuat saat pertama dipakai.</p>
       </div>
     `;
-  
+    render3dAudioSlots();
     $('#timeline').style.display = S.clips.length ? 'block' : 'none';
   };
 
