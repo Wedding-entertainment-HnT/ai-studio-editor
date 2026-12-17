@@ -11,6 +11,12 @@
   };
 
   const TEMPLATES = {
+   premium: {
+     label: 'Premium Showcase',
+     badge: 'KOLEKSI PILIHAN',
+     bg: '#10121c',
+     fg: '#fff8eb'
+   },
     promo: {label:'Promo Produk', badge:'PROMO', bg:'#171a28', fg:'#ffffff'},
     new:   {label:'Produk Baru', badge:'PRODUK BARU', bg:'#f5f1e8', fg:'#222222'},
     flash: {label:'Flash Sale', badge:'FLASH SALE', bg:'#38152b', fg:'#ffffff'},
@@ -33,7 +39,7 @@
     wa: String(brand.wa || '').slice(0, 28),
     color: /^#[0-9a-f]{6}$/i.test(brand.color) ? brand.color : '#f4b740',
     product:'', oldPrice:'', price:'', message:'',
-    template:'promo', size:'feed'
+    template:'premium', size:'feed'
   };
   let lastDesign = null;
 
@@ -174,6 +180,101 @@
       ctx.fillStyle = fill;
       ctx.fillRect(x * w, y * h, ww * w, hh * h);
     };
+   if (f.template === 'premium') {
+     const accent = f.color;
+     const ink = '#fff8eb';
+     const muted = '#c5c8d5';
+   
+     function rounded(x, y, ww, hh, radius) {
+       const a = x * w, b = y * h;
+       const width = ww * w, height = hh * h;
+       const r = Math.min(radius, width / 2, height / 2);
+       ctx.beginPath();
+       ctx.moveTo(a + r, b);
+       ctx.arcTo(a + width, b, a + width, b + height, r);
+       ctx.arcTo(a + width, b + height, a, b + height, r);
+       ctx.arcTo(a, b + height, a, b, r);
+       ctx.arcTo(a, b, a + width, b, r);
+       ctx.closePath();
+     }
+   
+     function box(x, y, ww, hh, radius, fill, stroke) {
+       rounded(x, y, ww, hh, radius);
+       ctx.fillStyle = fill;
+       ctx.fill();
+       if (stroke) {
+         ctx.lineWidth = 2;
+         ctx.strokeStyle = stroke;
+         ctx.stroke();
+       }
+     }
+   
+     // Latar gelap dengan cahaya lembut mengikuti warna merek.
+     rect(0, 0, 1, 1, t.bg);
+     const glow = ctx.createRadialGradient(
+       .78 * w, .27 * h, 0, .78 * w, .27 * h, .86 * w
+     );
+     glow.addColorStop(0, `${accent}48`);
+     glow.addColorStop(.55, `${accent}18`);
+     glow.addColorStop(1, `${accent}00`);
+     rect(0, 0, 1, 1, glow);
+   
+     // Batasi desain Story agar informasi penting tidak terlalu
+     // dekat dengan bagian atas dan bawah antarmuka aplikasi.
+     const story = f.size === 'story';
+     const top = story ? .10 : .045;
+     const bottom = story ? .88 : .955;
+     const usable = bottom - top;
+     const Y = v => top + v * usable;
+   
+     add(f.business.trim() || t.badge, .5, Y(.03), 30, ink, .83*w);
+     rect(.44, Y(.066), .12, .003, accent);
+   
+     // Foto ditampilkan utuh: cocok untuk produk dan PNG transparan.
+     const frameY = Y(.095), frameH = .49 * usable;
+     ctx.save();
+     ctx.shadowColor = 'rgba(0,0,0,.45)';
+     ctx.shadowBlur = 42;
+     ctx.shadowOffsetY = 18;
+     box(.06, frameY, .88, frameH, 34, '#252938');
+     ctx.restore();
+   
+     const photoX = .08, photoY = frameY + .015 * usable;
+     const photoW = .84, photoH = frameH - .03 * usable;
+     ctx.save();
+     rounded(photoX, photoY, photoW, photoH, 23);
+     ctx.clip();
+     paintPhoto(ctx, source, photoX*w, photoY*h, photoW*w, photoH*h, false);
+     ctx.restore();
+     box(.06, frameY, .88, frameH, 34, 'transparent', `${accent}80`);
+   
+     // Tulisan tetap berupa lapisan yang dapat diedit.
+     block(f.product, .5, Y(.635), 51, ink, .86*w);
+     if (f.price.trim()) {
+       // Warna netral menjaga harga terbaca meski warna merek gelap.
+       add(f.price, .5, Y(.765), 59, ink, .84*w);
+     }
+     if (f.oldPrice.trim()) {
+       add(`Sebelumnya ${f.oldPrice.trim()}`, .5, Y(.82), 24, muted, .84*w);
+     }
+     if (f.message.trim()) {
+       add(f.message, .5, Y(.875), 28, muted, .85*w, false);
+     }
+   
+     if (f.wa.trim()) {
+       const rgb = accent.slice(1).match(/../g)
+         .map(n => parseInt(n, 16) / 255)
+         .map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4);
+       const luminance = .2126*rgb[0] + .7152*rgb[1] + .0722*rgb[2];
+       const ctaInk = luminance > .179 ? '#10121c' : '#ffffff';
+   
+       box(.13, Y(.922), .74, .078 * usable, 28, accent);
+       add(`Pesan via WhatsApp: ${f.wa.trim()}`,
+         .5, Y(.961), 29, ctaInk, .66*w);
+     }
+   
+     return {canvas:c, text};
+   }
 
     rect(0, 0, 1, 1, t.bg);
     rect(0, 0, 1, .014, f.color);
