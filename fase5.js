@@ -94,22 +94,53 @@ recover().catch(console.warn).finally(() => { canSave = true; setInterval(autoSa
 /* ===== 3. Kualitas export ===== */
 const Q = {res:0, fps:30, mbps:10};
 try{ Object.assign(Q, JSON.parse(localStorage.getItem('expQ'))); }catch(e){}
-window.setQ = (k,v) => { Q[k] = +v; try{ localStorage.setItem('expQ', JSON.stringify(Q)); }catch(e){} render(); };
+
+window.setQ = (k,v) => {
+  Q[k] = +v;
+  try{ localStorage.setItem('expQ', JSON.stringify(Q)); }catch(e){}
+  render();
+  renderPanel();
+};
+
+window.getVideoExportTargetFps = () => Q.fps;
+
 const _size = projSize, _cap = stage.captureStream && stage.captureStream.bind(stage);
 projSize = () => {
-  const p = _size(); if(!p || !Q.res) return p;
-  const k = Q.res/Math.min(p.W,p.H); return {W:Math.round(p.W*k/2)*2, H:Math.round(p.H*k/2)*2};
+  const p = _size();
+  if(!p || !Q.res) return p;
+  const k = Q.res/Math.min(p.W,p.H);
+  return {W:Math.round(p.W*k/2)*2, H:Math.round(p.H*k/2)*2};
 };
+
 if(_cap) stage.captureStream = () => _cap(Q.fps);
 if(window.MediaRecorder) window.MediaRecorder = class extends MediaRecorder {
-  constructor(s,o={}){ super(s, s.getVideoTracks().length ? {...o, videoBitsPerSecond:Q.mbps*1e6} : o); }
+  constructor(s,o={}){
+    super(s, s.getVideoTracks().length ? {...o, videoBitsPerSecond:Q.mbps*1e6} : o);
+  }
 };
+
 const pick = (label,k,opts) => `<div class="row"><label>${label}</label><select class="inp" onchange="setQ('${k}',this.value)">${opts.map(([v,t]) => `<option value="${v}" ${Q[k]===v?'selected':''}>${t}</option>`).join('')}</select></div>`;
+
 const _proj = pProject;
-pProject = () => (S.mode==='video' ? `<h3>Kualitas Export</h3><div class="card">
-  ${pick('Resolusi','res',[[0,'Otomatis'],[480,'480p'],[720,'720p'],[1080,'1080p']])}
-  ${pick('FPS','fps',[[24,'24'],[30,'30'],[60,'60']])}
-  ${pick('Bitrate','mbps',[[5,'Hemat (5 Mbps)'],[10,'Standar (10 Mbps)'],[20,'Tinggi (20 Mbps)']])}</div>` : '') + _proj();
+pProject = () => {
+  if(S.mode !== 'video') return _proj();
+
+  const p = S.clips.length ? projSize() : null;
+  const size = p ? `${p.W} × ${p.H}` : 'Tambahkan klip dulu';
+  const canRecord = window.MediaRecorder && typeof stage.captureStream === 'function';
+  const candidate = canRecord
+    ? (videoExportFormat(videoExportMimeCandidate())?.label || 'Otomatis (pilihan browser)')
+    : 'Tidak didukung browser ini';
+
+  return `<h3>Kualitas Export</h3><div class="card">
+    ${pick('Resolusi','res',[[0,'Otomatis'],[480,'480p'],[720,'720p'],[1080,'1080p']])}
+    ${pick('Target FPS','fps',[[24,'24'],[30,'30'],[60,'60']])}
+    ${pick('Bitrate','mbps',[[5,'Hemat (5 Mbps)'],[10,'Standar (10 Mbps)'],[20,'Tinggi (20 Mbps)']])}
+    <div><b>Resolusi ekspor:</b> ${size}</div>
+    <div><b>Format kandidat:</b> ${candidate}</div>
+    <small>FPS adalah target. Format hasil ditampilkan setelah rekaman selesai.</small>
+  </div>` + _proj();
+};
 
 /* ===== 4. Gaya subtitle & animasi teks ===== */
 const STYLES = {none:'Polos', box:'Kotak gelap', highlight:'Stabilo kuning', outline:'Garis tepi', neon:'Neon'};
