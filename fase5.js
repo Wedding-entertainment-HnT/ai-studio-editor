@@ -426,6 +426,56 @@ window.clientStyleImport5 = async input => {
     toast('Impor gagal: file tidak bisa dibaca sebagai cadangan Gaya Klien');
   }
 };
+
+/* ===== 5b. Gaya default untuk subtitle baru ===== */
+const clientSubtitleDefaultKey5 = 'aistudio.clientSubtitleDefault.v1';
+let clientSubtitleDefaultId5 = '';
+
+try{
+  clientSubtitleDefaultId5 = localStorage.getItem(clientSubtitleDefaultKey5) || '';
+}catch(e){
+  console.warn('Default subtitle tidak bisa dibaca:', e);
+}
+
+function getClientSubtitleDefault5(){
+  return clientStyles5.find(p => p.id === clientSubtitleDefaultId5) || null;
+}
+
+window.setClientSubtitleDefault5 = (enabled) => {
+  if(S.mode !== 'video') return;
+
+  const preset = enabled
+    ? clientStyles5.find(p => p.id === selectedClientStyle5)
+    : null;
+
+  if(enabled && !preset) return toast('Pilih gaya klien dulu');
+  if(enabled && !Object.keys(copyClientSubtitle5(preset.subtitle)).length){
+    return toast('Preset ini tidak punya gaya subtitle. Simpan gaya dari proyek yang punya teks bertempo.');
+  }
+
+  try{
+    if(enabled){
+      localStorage.setItem(clientSubtitleDefaultKey5, preset.id);
+    }else{
+      localStorage.removeItem(clientSubtitleDefaultKey5);
+    }
+  }catch(e){
+    console.warn('Default subtitle gagal disimpan:', e);
+    return toast('Pilihan default tidak bisa disimpan di browser ini');
+  }
+
+  clientSubtitleDefaultId5 = preset?.id || '';
+  renderPanel();
+  toast(preset ? `Default subtitle: ${preset.name}` : 'Default subtitle dimatikan');
+};
+
+window.applyClientSubtitleDefault5 = (text) => {
+  if(S.mode !== 'video' || text?.t0 == null) return text;
+
+  const preset = getClientSubtitleDefault5();
+  if(preset) Object.assign(text, copyClientSubtitle5(preset.subtitle));
+  return text;
+};
   
 const projectBeforeClientStyle5 = pProject;
 pProject = () => {
@@ -450,6 +500,14 @@ pProject = () => {
     </select>
     <button type="button" onclick="clientStyleApply5()">Terapkan gaya</button>
     <button type="button" onclick="clientStyleDelete5()">Hapus gaya</button>
+
+    <div class="row" style="margin-top:12px">
+      <b>Default untuk subtitle baru</b>
+      <p class="muted">Aktif: ${esc(getClientSubtitleDefault5()?.name || 'Tidak aktif')}</p>
+      <button type="button" onclick="setClientSubtitleDefault5(true)">Jadikan default</button>
+      <button type="button" onclick="setClientSubtitleDefault5(false)">Matikan default</button>
+      <p class="muted">Berlaku untuk teks video manual dan subtitle otomatis yang baru dibuat.</p>
+    </div>
 
     <details>
       <summary>Cadangkan / pindahkan preset</summary>
