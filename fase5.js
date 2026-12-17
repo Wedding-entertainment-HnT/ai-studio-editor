@@ -135,7 +135,7 @@ pProject = () => {
   return `<h3>Kualitas Export</h3><div class="card">
     ${pick('Resolusi','res',[[0,'Otomatis'],[480,'480p'],[720,'720p'],[1080,'1080p']])}
     ${pick('Target FPS','fps',[[24,'24'],[30,'30'],[60,'60']])}
-    ${pick('Bitrate','mbps',[[5,'Hemat (5 Mbps)'],[10,'Standar (10 Mbps)'],[20,'Tinggi (20 Mbps)']])}
+    ${pick('Bitrate','mbps',[[5,'Hemat (5 Mbps)'],[10,'Standar (10 Mbps)'],[20,'Tinggi (20 Mbps)'],[30,'Detail tinggi (30 Mbps)']])}
     <div><b>Resolusi ekspor:</b> ${size}</div>
     <div><b>Format kandidat:</b> ${candidate}</div>
     <small>FPS adalah target. Format hasil ditampilkan setelah rekaman selesai.</small>
