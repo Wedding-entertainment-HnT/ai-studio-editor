@@ -294,12 +294,84 @@ function pAdjust(){
     + (S.mode==='video' ? `<p class="muted" style="margin-top:10px">Penyesuaian berlaku untuk seluruh video.</p>` : '');
 }
 function setAdj(k,v){ E().adj[k] = +v; setLbl('v_'+k, v); requestRender(); }
-function pFilter(){ return `<h3>Filter Preset</h3><div class="grid">` + Object.keys(PRESETS).map(n=>`<div class="preset" onclick="applyPreset('${n}')"><canvas data-p="${n}"></canvas>${n}</div>`).join('') + `</div>`; }
-function drawThumbs(){
-  const sz = outSize(); if(!sz) return; const sc = 180/Math.max(sz.w,sz.h);
-  document.querySelectorAll('canvas[data-p]').forEach(c => renderFrame(c, c.getContext('2d'), {scale:sc, adj:{...DEF_ADJ,...PRESETS[c.dataset.p]}, text:false}));
+/* ===== Filter Preset — Intensitas Look ===== */
+let lookIntensity = 100;
+
+function lookAdjustments(name, intensity) {
+  const adj = { ...DEF_ADJ };
+  const preset = PRESETS[name];
+  if (!preset) return adj;
+
+  const amount = clamp(intensity, 0, 100) / 100;
+  for (const [key, target] of Object.entries(preset)) {
+    const neutral = DEF_ADJ[key];
+    if (!Number.isFinite(neutral) || !Number.isFinite(target)) continue;
+
+    // Contoh: kontras netral 100, preset 120, intensitas 50% → 110.
+    adj[key] = Math.round(neutral + (target - neutral) * amount);
+  }
+  return adj;
 }
-function applyPreset(n){ pushHistory(); E().adj = {...DEF_ADJ,...PRESETS[n]}; render(); }
+
+function pFilter() {
+  return `
+    <h3>Filter Preset</h3>
+    <div class="card">
+      <div class="row">
+        <label for="lookIntensity">
+          Intensitas Look <span id="lookIntensityValue">${lookIntensity}%</span>
+        </label>
+        <input id="lookIntensity" type="range" min="0" max="100" step="1"
+          value="${lookIntensity}"
+          oninput="setLookIntensity(this.value)"
+          onchange="drawThumbs()">
+      </div>
+      <p class="muted">
+        Atur kekuatan, lalu klik preset untuk menerapkan.
+        Pratinjau kartu diperbarui setelah slider dilepas.
+      </p>
+    </div>
+    <div class="grid">
+      ${Object.keys(PRESETS).map(name => `
+        <button type="button" class="preset"
+          onclick="applyPreset(this.dataset.look)" data-look="${esc(name)}">
+          <canvas data-p="${esc(name)}"></canvas>
+          ${esc(name)}
+        </button>
+      `).join('')}
+    </div>`;
+}
+
+function setLookIntensity(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return;
+  lookIntensity = clamp(Math.round(n), 0, 100);
+
+  const label = $('#lookIntensityValue');
+  if (label) label.textContent = `${lookIntensity}%`;
+}
+
+function drawThumbs() {
+  const sz = outSize();
+  if (!sz) return;
+  const sc = 180 / Math.max(sz.w, sz.h);
+
+  document.querySelectorAll('#panel canvas[data-p]').forEach(canvas => {
+    renderFrame(canvas, canvas.getContext('2d'), {
+      scale: sc,
+      adj: lookAdjustments(canvas.dataset.p, lookIntensity),
+      text: false
+    });
+  });
+}
+
+function applyPreset(name) {
+  if (!Object.prototype.hasOwnProperty.call(PRESETS, name)) return;
+
+  pushHistory();
+  E().adj = lookAdjustments(name, lookIntensity);
+  render();
+}
 function pCrop(){
   const e = E();
   return `<h3>Rotasi & Flip</h3><div class="card"><div class="grid">
