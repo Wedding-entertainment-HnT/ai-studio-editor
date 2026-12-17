@@ -1300,8 +1300,59 @@ function handleFiles(list){
   addMedia(fs);
 }
 function download(blob,name){ const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),5000); }
+function confirmVideoExportCheck(){
+  // Biarkan fungsi ekspor lama menangani proyek kosong atau browser
+  // yang tidak mendukung ekspor.
+  if(!S.clips.length || !window.MediaRecorder ||
+     typeof stage.captureStream !== 'function'){
+    return true;
+  }
+
+  const output = projSize();
+  if(!output) return true;
+
+  const targetFps = window.getVideoExportTargetFps?.() ?? 30;
+  const rotated = E().rot % 180 !== 0;
+  const enlarged = [];
+
+  S.clips.forEach((clip, i) => {
+    const w = rotated ? clip.h : clip.w;
+    const h = rotated ? clip.w : clip.h;
+    if(!(w > 0 && h > 0)) return;
+
+    // Renderer mengisi seluruh frame (cover), jadi crop bisa
+    // memerlukan pembesaran meski salah satu sisi sumber cukup besar.
+    const scale = Math.max(output.W / w, output.H / h);
+    if(scale > 1.05){
+      enlarged.push(`• Klip ${i + 1}: ${w} × ${h} → diperbesar ${scale.toFixed(2)}×`);
+    }
+  });
+
+  const lines = [
+    'Cek sebelum unduh video',
+    '',
+    `Resolusi: ${output.W} × ${output.H}`,
+    `Target FPS: ${targetFps}`,
+    `Durasi: ${fmt(total())}`
+  ];
+
+  if(enlarged.length){
+    lines.push('', 'Klip berikut diperbesar agar memenuhi frame:');
+    lines.push(...enlarged.slice(0, 4));
+    if(enlarged.length > 4){
+      lines.push(`…dan ${enlarged.length - 4} klip lainnya.`);
+    }
+    lines.push('Detail klip ini mungkin terlihat lebih lembut.');
+  }
+
+  lines.push('', 'Lanjut unduh video?');
+  return window.confirm(lines.join('\n'));
+}
 function doExport(){
-  if(S.mode === 'video') return exportVideo();
+  if(S.mode === 'video'){
+    if(confirmVideoExportCheck()) return exportVideo();
+    return;
+  }
   if(!S.src) return toast('Buka foto dulu');
 
   const requested = $('#expFmt').value;
